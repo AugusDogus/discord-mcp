@@ -65,7 +65,8 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_get_poll_results` | read | Vote counts per answer of a poll, optionally with each answer's voters |
 | `discord_get_guild_layout` | read | Ordered guild folders |
 | `discord_open_dm` | write | Open or retrieve a DM |
-| `discord_send_message` | write | Send or reply, optionally silently |
+| `discord_send_message` | write | Send or reply with text, up to 10 attachments, or both; optionally silently |
+| `discord_create_attachment_upload` | write | One-time upload URL for a file to attach to `discord_send_message` |
 | `discord_create_poll` | write | Post a native poll: question (up to 300 characters), 1 to 10 answers (up to 55 characters, optional emoji), 1 to 768 hours, single or multiple choice, optional message text |
 | `discord_end_poll` | write | End your own poll early; requires `confirm: true` |
 | `discord_edit_own_message` | write | Edit a message sent by your account |
@@ -81,7 +82,17 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_leave_guild` | write | Leave a guild you do not own; requires `confirm: true` |
 | `discord_replace_guild_layout` | write | Replace the full ordered layout; requires `confirm: true` |
 
-Names, input schemas and behavior annotations follow [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp), with one deliberate input removal: local-file attachment uploads. This server is remote and cannot read files from your agent's computer. Sending needs non-empty text. Fetch tools still include attachment URLs and metadata.
+Names, input schemas and behavior annotations follow [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp), except attachments. This server is remote and cannot read paths on your agent's computer, so `attachmentPaths` is replaced by `attachments`, an array of up to 10 entries, each either `{ uploadId }` or `{ filename, data }`. A message needs text, attachments or both. Fetch tools include attachment URLs and metadata.
+
+To attach a file from the agent's machine:
+
+1. Call `discord_create_attachment_upload` with the `filename` Discord should show (its extension picks the preview, for example `clip.mp4`). It returns `uploadId`, `uploadUrl`, the `x-upload-token` header and a ready `curl` command.
+2. PUT the raw bytes to `uploadUrl` with that header, for example `curl --fail-with-body -T clip.mp4 -H 'x-upload-token: <token>' '<uploadUrl>'`. The machine running the PUT must reach the server's tailnet address; an MCP gateway such as Executor only relays the tool calls.
+3. Call `discord_send_message` with `attachments: [{ "uploadId": "<uploadId>" }]`, and `content` only if you want text.
+
+Uploads hold up to 50 MiB each, expire 15 minutes after creation and are removed once a message carrying them is sent. Only the Discord account of the connection that created an upload can send it, and each account holds at most 10 at a time. A failed send keeps its uploads until they expire, so a retry can reuse them.
+
+Bytes the agent already holds, such as a file another tool returned inside an Executor program, can go inline as `{ filename, data }` in standard or URL-safe base64 (a `data:` URL also works), up to 10 MiB per message in total. Discord's own limit is 10 MiB per file without Nitro, 50 MiB with Nitro Basic and 500 MiB with Nitro, and 50 or 100 MiB in servers boosted to level 2 or 3. When Discord refuses a file as too large, the error lists these limits and nothing is sent. The server does not fetch files from URLs.
 
 Mentions are disabled on sends unless `allowMentions: true`; edits disable mentions too. Destructive calls reject `confirm: false` before requesting a target. Guild layout replacement requires every current guild exactly once and uses Discord's data version to detect concurrent changes. Its settings patch contains only guild folders and ordering.
 

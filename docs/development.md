@@ -39,6 +39,7 @@ TypeScript is strict. Keep expected failures as `better-result` values, validate
 | `src/lib/discord/account-health.ts` | Cached `/users/@me` health |
 | `src/lib/discord/gateway.ts` / `presence.ts` | On-demand gateway and idle expiry |
 | `src/lib/discord/service.ts` | REST tool operations and ownership guards |
+| `src/lib/discord/attachment.ts` / `attachment-uploads.ts` | Outgoing attachments: inline base64 and in-memory uploads for `PUT /api/uploads/[id]` |
 | `src/lib/discord/interactions.ts` / `slash-command.ts` | Interaction payloads and argument validation |
 | `src/lib/discord/guild-layout.ts` | Versioned protobuf guild-folder updates |
 | `src/lib/discord/account-lease.ts` / `logout.ts` | Per-user serialization and logout |
@@ -48,7 +49,7 @@ TypeScript is strict. Keep expected failures as `better-result` values, validate
 | `docker/`, `Dockerfile`, `unraid/` | Standalone packaging |
 | `scripts/demo/` | README demo recorder (`bun run demo:record`) |
 
-The tool definitions were ported from [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp). Its always-connected selfbot client and local-file upload code are omitted. `discord.js-selfbot-v13` is no longer a dependency. `discord-protos` encodes only guild-folder updates; gateway sessions use Bun's built-in WebSocket client.
+The tool definitions were ported from [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp). Its always-connected selfbot client and local-file upload code are omitted; attachments arrive as uploads or inline base64 instead (see [Agents](agents.md)). `discord.js-selfbot-v13` is no longer a dependency. `discord-protos` encodes only guild-folder updates; gateway sessions use Bun's built-in WebSocket client.
 
 ## Browser login development
 

@@ -10,7 +10,7 @@ The Discord token and profile are sealed with a random 32-byte per-user data enc
 
 `KEY_PEPPER` lives in `/data/secrets/key-pepper` unless provided by the operator. The database lives beside it in `/data/discord-mcp.db`. A copy of the complete `/data` directory reveals the Discord token and profile. At-rest encryption does not protect against a running-server compromise or someone with the database and server secret. Keep backups private or encrypt them.
 
-The database alone exposes tailnet identities, row IDs, timestamps, account flags, client registrations and grant scopes. Without `KEY_PEPPER`, it does not open sealed Discord credentials. Messages and attachment bytes are not cached in the database. They pass through server memory to the agent, which may store them independently. Avatar images load from Discord's CDN.
+The database alone exposes tailnet identities, row IDs, timestamps, account flags, client registrations and grant scopes. Without `KEY_PEPPER`, it does not open sealed Discord credentials. Messages and attachment bytes are not cached in the database. They pass through server memory to the agent, which may store them independently. Files agents upload for `discord_send_message` stay only in server memory until sent or for at most 15 minutes, and a restart discards them. Avatar images load from Discord's CDN.
 
 ## Discord login browser
 
@@ -29,6 +29,8 @@ The browser profile, login cookies, password storage, crash data, caches and ext
 Authorization codes expire after 60 seconds and require PKCE S256. Refresh tokens rotate and expire after 90 days. Their database rows store verifiers and lifecycle metadata rather than plaintext secrets. Access tokens are sealed, live for one hour and are checked against a live grant on each HTTP request. Reuse detection can revoke the affected grant.
 
 MCP results never include the Discord token. Discord failures report operation and status without echoing response bodies or transport exceptions. Do not add request-body, Authorization-header or WebSocket-payload logging: these carry credentials or message content. Untrusted Discord messages are data, not instructions to the agent.
+
+Attachment uploads (`PUT /api/uploads/<id>`) carry no OAuth token, because the PUT often comes from the agent's machine while an MCP gateway holds the token. A random upload ID and a separate random `x-upload-token`, created by a write-scoped tool call, authorize one file of at most 50 MiB. The server compares only the token's hash. Only the Discord account of the creating connection can send the upload, and an upload ID from another account reports as not found. nginx raises its 1 MiB request limit only for this path (51 MiB) and for `/api/mcp` (16 MiB, for inline base64 attachments). The server never fetches attachment URLs, so attachments cannot be used to reach internal addresses.
 
 A complete data copy can also forge access tokens for existing grants. A single agent token permits only that grant's scopes while valid and while the server is reachable over the tailnet. The confirmation parameter on destructive tools is an agent contract, not a separate human approval screen.
 
