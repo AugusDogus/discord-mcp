@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import { z } from "zod";
-import { serviceHarness } from "@/lib/discord/testing/fake-service";
+import { AttachmentUploads } from "@/lib/discord/attachment-uploads";
+import { message, serviceHarness } from "@/lib/discord/testing/fake-service";
 import type { McpScope } from "@/lib/oauth/scopes";
 import { createDiscordMcpServer } from "./server";
 import type { DiscordMcpContext } from "./context";
@@ -18,6 +19,7 @@ const requests: Readonly<Record<string, Record<string, unknown>>> = {
   discord_fetch_message: { channelId: "123", messageId: "456" },
   discord_search_messages: { channelId: "123" },
   discord_send_message: { channelId: "123", content: "test" },
+  discord_create_attachment_upload: { filename: "clip.mp4" },
   discord_create_poll: { channelId: "123", question: "test", answers: [{ text: "test" }] },
   discord_get_poll_results: { channelId: "123", messageId: "456" },
   discord_end_poll: { channelId: "123", messageId: "456", confirm: false },
@@ -207,4 +209,85 @@ test("tools and get_status act as the grant's Discord account, with no account a
     { userId: "123", accountId: "test-account" },
     { userId: "123", accountId: "test-account" },
   ]);
+});
+const uploadsHarness = () => ({
+  store: AttachmentUploads.create({ now: () => 0, ...AttachmentUploads.defaults }),
+  origin: "https://discord-mcp.test:6443",
+});
+const call = async (name: string, args: Record<string, unknown>, extras: Partial<DiscordMcpContext>) =>
+  result.parse(await json(await rpc(["discord:write"], "tools/call", { name, arguments: args }, extras))).result;
+
+test("discord_send_message exposes optional content and upload or base64 attachments in its schema", async () => {
+  const response = await json(await rpc(["discord:write"], "tools/list"));
+  const tools = z
+    .object({ result: z.object({ tools: z.array(z.object({ name: z.string(), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) })) }) })
+    .parse(response).result.tools;
+  const send = tools.find((tool) => tool.name === "discord_send_message");
+  const schema = z
+    .object({
+      required: z.array(z.string()),
+      properties: z.object({
+        attachments: z.object({ maxItems: z.literal(10), items: z.object({ anyOf: z.array(z.object({ required: z.array(z.string()) })) }) }),
+      }),
+    })
+    .parse(send?.inputSchema);
+  expect(schema.required).toEqual(["channelId"]);
+  expect(schema.properties.attachments.items.anyOf.map((option) => option.required)).toEqual([["uploadId"], ["filename", "data"]]);
+  expect(send?.description).toContain("discord_create_attachment_upload");
+  expect(send?.description).toContain("10 MiB per file without Nitro");
+});
+test("an agent uploads a file over HTTP and sends it with no text; the upload is used once by its own account", async () => {
+  const uploads = uploadsHarness();
+  const sent = { ...message, content: "", attachments: [{ id: "1", filename: "clip.mp4", size: 5, url: "https://cdn.discordapp.com/x/clip.mp4" }] };
+  const h = serviceHarness([sent]);
+  const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service), uploads };
+  const created = await call("discord_create_attachment_upload", { filename: "clip.mp4" }, extras);
+  expect(created.isError).toBeUndefined();
+  const ticket = z
+    .object({ uploadId: z.string(), uploadUrl: z.string(), method: z.literal("PUT"), headers: z.object({ "x-upload-token": z.string() }), curl: z.string() })
+    .parse(JSON.parse(created.content[0]?.text ?? ""));
+  expect(ticket.uploadUrl).toBe(`https://discord-mcp.test:6443/api/uploads/${ticket.uploadId}`);
+  expect(ticket.curl).toContain(ticket.headers["x-upload-token"]);
+  expect(h.calls).toEqual([]);
+
+  const put = new Request(ticket.uploadUrl, { method: "PUT", body: new Uint8Array([1, 2, 3, 4, 5]) });
+  const received = await uploads.store.receive(ticket.uploadId, ticket.headers["x-upload-token"], (max) =>
+    AttachmentUploads.readBody(put, max),
+  );
+  expect(received.unwrap()).toMatchObject({ size: 5, filename: "clip.mp4" });
+
+  const first = await call("discord_send_message", { channelId: "789", attachments: [{ uploadId: ticket.uploadId }] }, extras);
+  expect(first.isError).toBeUndefined();
+  expect(h.multiparts[0]?.files).toEqual([{ field: "files[0]", filename: "clip.mp4", bytes: new Uint8Array([1, 2, 3, 4, 5]) }]);
+  expect(h.multiparts[0]?.payload).not.toHaveProperty("content");
+
+  const reused = await call("discord_send_message", { channelId: "789", attachments: [{ uploadId: ticket.uploadId }] }, extras);
+  expect(reused.isError).toBe(true);
+  expect(reused.content[0]?.text).toContain("was not found");
+  expect(h.calls).toHaveLength(1);
+});
+test("uploads from another Discord account and messages with neither text nor files never reach Discord", async () => {
+  const uploads = uploadsHarness();
+  const h = serviceHarness();
+  const foreign = uploads.store.begin({ userId: "123", accountId: "other-account" }, "clip.mp4").unwrap();
+  await uploads.store.receive(foreign.uploadId, foreign.token, async () => Result.ok(new Uint8Array([1])));
+  const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service), uploads };
+  const stolen = await call("discord_send_message", { channelId: "789", attachments: [{ uploadId: foreign.uploadId }] }, extras);
+  expect(stolen.isError).toBe(true);
+  expect(stolen.content[0]?.text).toContain("was not found");
+  const empty = await call("discord_send_message", { channelId: "789" }, extras);
+  expect(empty.isError).toBe(true);
+  expect(empty.content[0]?.text).toContain("text content or at least one attachment");
+  expect(h.calls).toEqual([]);
+});
+test("inline base64 attachments send without an upload", async () => {
+  const h = serviceHarness([message]);
+  const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service), uploads: uploadsHarness() };
+  const sent = await call(
+    "discord_send_message",
+    { channelId: "789", content: "notes", attachments: [{ filename: "notes.txt", data: Buffer.from("hello").toString("base64") }] },
+    extras,
+  );
+  expect(sent.isError).toBeUndefined();
+  expect(h.multiparts[0]?.files).toEqual([{ field: "files[0]", filename: "notes.txt", bytes: new Uint8Array(Buffer.from("hello")) }]);
 });

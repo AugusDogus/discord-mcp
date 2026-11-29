@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import { z } from "zod";
 import type { DiscordCredentials } from "./account-store";
 import { DiscordApiSchema as Api } from "./api-schema";
+import type { DiscordAttachment } from "./attachment";
 import { DiscordGuildLayout, type GuildFolderInput } from "./guild-layout";
 import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
@@ -23,7 +24,13 @@ export type MessageSearch = {
   sortOrder?: "asc" | "desc";
 };
 export type CreatePoll = PollInput & { readonly content?: string };
-export type SendMessage = { content?: string; replyToMessageId?: string; allowMentions?: boolean; silent?: boolean };
+export type SendMessage = {
+  content?: string;
+  replyToMessageId?: string;
+  allowMentions?: boolean;
+  silent?: boolean;
+  attachments?: readonly DiscordAttachment[];
+};
 export type DiscordServiceDeps = {
   readonly rest: DiscordRest;
   readonly sessions: DiscordPresence;
@@ -144,18 +151,17 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
       });
     },
     sendMessage: (channelId: string, input: SendMessage) => {
-      if (!input.content?.trim())
+      const files = input.attachments ?? [];
+      const content = input.content?.trim() ? input.content : undefined;
+      if (content === undefined && files.length === 0)
         return Promise.resolve(
-          fail(
-            "send message",
-            "A message needs non-empty content. Local-file attachments are unavailable on this remote server.",
-          ),
+          fail("send message", "A message needs text content or at least one attachment. Nothing was sent."),
         );
       return write(() =>
         rest.request("send message", `/channels/${channelId}/messages`, Api.serializedMessage, {
           method: "POST",
           body: {
-            content: input.content,
+            ...(content === undefined ? {} : { content }),
             allowed_mentions: input.allowMentions
               ? { parse: ["users", "roles", "everyone"], replied_user: true }
               : { parse: [], replied_user: false },
@@ -169,7 +175,9 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
                 }
               : {}),
             ...(input.silent ? { flags: 4096 } : {}),
+            ...(files.length ? { attachments: files.map((file, index) => ({ id: index, filename: file.filename })) } : {}),
           },
+          files,
         }),
       );
     },

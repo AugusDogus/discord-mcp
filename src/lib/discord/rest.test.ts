@@ -77,3 +77,8 @@ test("204 is a successful empty response; rejection persistence errors are propa
     "Database unavailable",
   );
 });
+test("a 413 names Discord's upload limits", async () => {
+  const rest = make(async () => new Response(null, { status: 413 }));
+  const result = await rest.request("send message", "/channels/123/messages", z.unknown(), { method: "POST" });
+  expect(result.isErr() && result.error.message).toContain("Discord allows 10 MiB per file without Nitro");
+});

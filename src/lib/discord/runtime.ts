@@ -6,12 +6,14 @@ import { DiscordLogout } from "./logout";
 import { RequestGuard } from "@/lib/http/request-guard";
 import { DiscordAccountStore, type DiscordAccountKey } from "./account-store";
 import { DiscordAccountHealth, type AccountHealth } from "./account-health";
+import { AttachmentUploads } from "./attachment-uploads";
 import { DiscordGateway } from "./gateway";
 import { DiscordPresence } from "./presence";
 import { DiscordRest } from "./rest";
 
 const key = Symbol.for("discord-mcp.presence");
-type RuntimeGlobal = typeof globalThis & { [key]?: DiscordPresence };
+const uploadsKey = Symbol.for("discord-mcp.attachment-uploads");
+type RuntimeGlobal = typeof globalThis & { [key]?: DiscordPresence; [uploadsKey]?: AttachmentUploads };
 const sessions = () => {
   const global: RuntimeGlobal = globalThis;
   if (!global[key]) {
@@ -26,6 +28,12 @@ const sessions = () => {
     global[key] = manager;
   }
   return global[key];
+};
+/** Files agents uploaded for their next message; process memory only. */
+const uploads = () => {
+  const global: RuntimeGlobal = globalThis;
+  global[uploadsKey] ??= AttachmentUploads.create({ now: Date.now, ...AttachmentUploads.defaults });
+  return global[uploadsKey];
 };
 const rest = (account: DiscordAccountKey, token: string) =>
   DiscordRest.create(token, {
@@ -97,4 +105,4 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
     request,
     action,
   );
-export const DiscordRuntime = { sessions, rest, health, accounts, accountAction } as const;
+export const DiscordRuntime = { sessions, uploads, rest, health, accounts, accountAction } as const;

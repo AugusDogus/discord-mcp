@@ -2,6 +2,7 @@ import type { Result } from "better-result";
 import type { DiscordService } from "@/lib/discord/service";
 import type { AccountHealth } from "@/lib/discord/account-health";
 import type { DiscordAccountKey } from "@/lib/discord/account-store";
+import type { AttachmentUploads } from "@/lib/discord/attachment-uploads";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { McpAuth } from "@/lib/oauth";
 
@@ -15,6 +16,8 @@ export type DiscordMcpContext = {
   readonly auth: McpAuth;
   readonly service?: (account: DiscordAccountKey) => Promise<Result<DiscordService, { readonly message: string }>>;
   readonly health?: (account: DiscordAccountKey) => Promise<Result<AccountHealth, { readonly message: string }>>;
+  /** Pending attachment uploads and the public origin their PUT URLs use. */
+  readonly uploads?: { readonly store: AttachmentUploads; readonly origin: string };
 };
 
 /** Registers tools on a per-request server instance. */

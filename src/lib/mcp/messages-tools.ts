@@ -1,9 +1,34 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { Result } from "better-result";
+import { DiscordAttachment } from "@/lib/discord/attachment";
+import { DiscordRuntime } from "@/lib/discord/runtime";
+import { OAuthContext } from "@/lib/oauth/context";
 import type { DiscordMcpContext } from "./context";
 import { ToolScope } from "./scopes";
 import { ToolRunner } from "./tool-runner";
 import * as z from "zod/v4";
 import { snowflake, confirm, readAnnotations, writeAnnotations, destructiveAnnotations } from "./tool-schema";
+
+const uploadStore = (ctx: DiscordMcpContext) => ctx.uploads?.store ?? DiscordRuntime.uploads();
+const uploadOrigin = (ctx: DiscordMcpContext) => ctx.uploads?.origin ?? OAuthContext.originFromEnv().origin;
+
+const uploadId = z
+  .string()
+  .regex(/^up_[A-Za-z0-9_-]{22}$/)
+  .describe("ID from discord_create_attachment_upload, after its file was PUT to the upload URL");
+const attachment = z.union([
+  z.strictObject({ uploadId }),
+  z.strictObject({
+    filename: DiscordAttachment.filename.describe("Name shown in Discord; its extension selects the preview, e.g. clip.mp4"),
+    data: z
+      .string()
+      .min(1)
+      .max(DiscordAttachment.MAX_INLINE_TEXT)
+      .describe(
+        `The file's bytes as standard or URL-safe base64. Inline files may total ${DiscordAttachment.mib(DiscordAttachment.MAX_INLINE_BYTES)} per message`,
+      ),
+  }),
+]);
 
 export function registerMessagesTools(server: McpServer, ctx: DiscordMcpContext): void {
   server.registerTool(
@@ -68,23 +93,64 @@ export function registerMessagesTools(server: McpServer, ctx: DiscordMcpContext)
       ToolRunner.run(ctx, ToolScope.read, async (discord) => await discord.searchMessages(channelId, search)),
   );
   server.registerTool(
+    "discord_create_attachment_upload",
+    {
+      scopeChallenge: ToolScope.challenge(ToolScope.write),
+      title: "Create attachment upload",
+      description: `Get a one-time URL to upload a file for discord_send_message, for files on your machine (this server cannot read your disk). PUT the raw bytes to uploadUrl with the x-upload-token header (the returned curl command does this), then send with attachments: [{ uploadId }]. Up to ${DiscordAttachment.mib(DiscordAttachment.MAX_UPLOAD_BYTES)} per file; Discord's own limit for the account may be lower. The upload expires after 15 minutes and is removed once sent. Nothing is posted to Discord by this tool.`,
+      inputSchema: z.object({
+        filename: DiscordAttachment.filename.describe("Name shown in Discord; its extension selects the preview, e.g. clip.mp4"),
+      }),
+      annotations: { ...writeAnnotations, openWorldHint: false },
+    },
+    async ({ filename }) =>
+      ToolRunner.run(ctx, ToolScope.write, async () => {
+        const created = uploadStore(ctx).begin(ToolRunner.accountOf(ctx), filename);
+        if (created.isErr()) return created;
+        const { uploadId: id, token, maxBytes, expiresAt } = created.value;
+        const uploadUrl = `${uploadOrigin(ctx)}/api/uploads/${id}`;
+        return Result.ok({
+          uploadId: id,
+          uploadUrl,
+          method: "PUT",
+          headers: { "x-upload-token": token },
+          maxBytes,
+          expiresAt,
+          curl: `curl --fail-with-body -T '<path to ${filename}>' -H 'x-upload-token: ${token}' '${uploadUrl}'`,
+          next: `After the PUT succeeds, call discord_send_message with attachments: [{ "uploadId": "${id}" }].`,
+        });
+      }),
+  );
+  server.registerTool(
     "discord_send_message",
     {
       scopeChallenge: ToolScope.challenge(ToolScope.write),
       title: "Send message",
-      description:
-        "Send a message or reply in a guild channel, thread, or DM. Mentions are disabled unless allowMentions is true. Local-file attachments are unavailable on this remote server.",
+      description: `Send a message or reply in a guild channel, thread, or DM, with text, up to ${DiscordAttachment.MAX_PER_MESSAGE} file attachments, or both. Attach a file from your machine by uploading it first with discord_create_attachment_upload and passing { uploadId }; pass bytes you already hold (for example from another tool's result) as { filename, data } in base64. Mentions are disabled unless allowMentions is true. ${DiscordAttachment.DISCORD_LIMITS}`,
       inputSchema: z.object({
         channelId: snowflake,
-        content: z.string().max(2_000).optional(),
+        content: z.string().max(2_000).optional().describe("Message text; optional when attachments are given"),
+        attachments: z.array(attachment).min(1).max(DiscordAttachment.MAX_PER_MESSAGE).optional(),
         replyToMessageId: snowflake.optional(),
         allowMentions: z.boolean().default(false),
         silent: z.boolean().default(false),
       }),
       annotations: writeAnnotations,
     },
-    async ({ channelId, ...message }) =>
-      ToolRunner.run(ctx, ToolScope.write, async (discord) => await discord.sendMessage(channelId, message)),
+    async ({ channelId, attachments = [], ...message }) =>
+      ToolRunner.run(ctx, ToolScope.write, async (discord) => {
+        const owner = ToolRunner.accountOf(ctx);
+        const store = uploadStore(ctx);
+        const files = DiscordAttachment.resolve(attachments, (id) => store.file(owner, id));
+        if (files.isErr()) return files;
+        const sent = await discord.sendMessage(channelId, { ...message, attachments: files.value });
+        if (sent.isOk())
+          store.release(
+            owner,
+            attachments.flatMap((item) => ("uploadId" in item ? [item.uploadId] : [])),
+          );
+        return sent;
+      }),
   );
   server.registerTool(
     "discord_edit_own_message",

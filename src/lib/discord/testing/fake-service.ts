@@ -12,8 +12,26 @@ export const message = {
   author: { id: "123", username: "test" },
   timestamp: "2026-11-14T12:00:00.000Z",
 };
+/** A recorded multipart request: its `payload_json` and each file part. */
+export type MultipartCall = {
+  /** The request's explicit content-type header; fetch sets the multipart boundary when absent. */
+  readonly contentType: string | null;
+  readonly payload: unknown;
+  readonly files: { readonly field: string; readonly filename: string; readonly bytes: Uint8Array }[];
+};
+const multipart = async (form: FormData, headers: Headers): Promise<MultipartCall> => {
+  const payload = form.get("payload_json");
+  const files: MultipartCall["files"] = [];
+  for (const field of form.keys()) {
+    const value = form.get(field);
+    if (field !== "payload_json" && value instanceof File)
+      files.push({ field, filename: value.name, bytes: new Uint8Array(await value.arrayBuffer()) });
+  }
+  return { contentType: headers.get("content-type"), payload: payload instanceof Blob ? JSON.parse(await payload.text()) : null, files };
+};
 export const serviceHarness = (responses: unknown[] = [], online = false) => {
   const calls: { path: string; method: string; body: unknown }[] = [];
+  const multiparts: MultipartCall[] = [];
   const statuses: GatewayStatus[] = [];
   const sessions = DiscordPresence.create({
     now: () => 0,
@@ -32,6 +50,7 @@ export const serviceHarness = (responses: unknown[] = [], online = false) => {
         method: init.method ?? "GET",
         body: typeof init.body === "string" ? JSON.parse(init.body) : null,
       });
+      if (init.body instanceof FormData) multiparts.push(await multipart(init.body, new Headers(init.headers)));
       const response = responses.shift();
       return response instanceof Response
         ? response
@@ -49,5 +68,5 @@ export const serviceHarness = (responses: unknown[] = [], online = false) => {
     },
     rejected: async () => Result.ok(null),
   });
-  return { service, rest, sessions, calls, statuses };
+  return { service, rest, sessions, calls, multiparts, statuses };
 };

@@ -41,6 +41,34 @@ test("sending disables mentions, handles replies and silent flags, and defaults 
   expect((await h.service.sendMessage("789", {})).isErr()).toBe(true);
   expect(h.calls).toHaveLength(1);
 });
+test("attachments send as multipart files named in payload_json, with or without text", async () => {
+  const sent = { ...message, content: "", attachments: [{ id: "1", filename: "clip.mp4", size: 5, url: "https://cdn.discordapp.com/x/clip.mp4" }] };
+  const h = serviceHarness([sent, sent]);
+  const clip = { filename: "clip.mp4", bytes: new Uint8Array([1, 2, 3, 4, 5]) };
+  const result = await h.service.sendMessage("789", { attachments: [clip] });
+  expect(result.unwrap().attachments).toEqual([
+    { id: "1", name: "clip.mp4", contentType: null, size: 5, url: "https://cdn.discordapp.com/x/clip.mp4" },
+  ]);
+  expect(h.calls[0]).toEqual({ path: "/channels/789/messages", method: "POST", body: null });
+  expect(h.multiparts[0]).toEqual({
+    contentType: null,
+    payload: { allowed_mentions: { parse: [], replied_user: false }, attachments: [{ id: 0, filename: "clip.mp4" }] },
+    files: [{ field: "files[0]", filename: "clip.mp4", bytes: clip.bytes }],
+  });
+  const note = { filename: "note.txt", bytes: new Uint8Array([104, 105]) };
+  await h.service.sendMessage("789", { content: "two files", attachments: [clip, note] });
+  expect(h.multiparts[1]?.payload).toMatchObject({
+    content: "two files",
+    attachments: [
+      { id: 0, filename: "clip.mp4" },
+      { id: 1, filename: "note.txt" },
+    ],
+  });
+  expect(h.multiparts[1]?.files.map((file) => file.field)).toEqual(["files[0]", "files[1]"]);
+  const blank = await h.service.sendMessage("789", { content: "   ", attachments: [] });
+  expect(blank.isErr() && blank.error.message).toContain("text content or at least one attachment");
+  expect(h.calls).toHaveLength(2);
+});
 test("only opted-in writes open an online session; reactions encode emoji", async () => {
   const h = serviceHarness([null, null], true);
   expect((await h.service.addReaction("789", "456", "hello:123")).isOk()).toBe(true);
