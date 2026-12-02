@@ -55,7 +55,7 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | --- | --- | --- |
 | `get_status` | read | The connection's account and cached token health |
 | `discord_get_account` | read | Stored account profile and presence preference |
-| `discord_list_guilds` | read | Paginated guild inventory |
+| `discord_list_guilds` | read | Paginated guild inventory with the account's permission bitfield, owner/administrator/manageGuild flags, `discoverable` and guild-level Web Presence; `onlyAdministrable: true` keeps guilds the account owns or administers |
 | `discord_list_guild_channels` | read | Channels in a guild |
 | `discord_list_dms` | read | DMs and group DMs |
 | `discord_get_user` | read | User profile |
@@ -64,6 +64,9 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_search_messages` | read | Discord server-side search with author, content and other filters |
 | `discord_get_poll_results` | read | Vote counts per answer of a poll, optionally with each answer's voters |
 | `discord_get_guild_layout` | read | Ordered guild folders |
+| `discord_get_guild_web_presence` | read | A Discoverable guild's Web Presence: Channel Summaries and Channel Messages on the web, with included, excluded and ineligible channels |
+| `discord_get_user_web_presence_setting` | read | The account's "Show my message content from Discoverable channels on web pages" setting |
+| `discord_audit_web_presence` | read | Which guilds are Discoverable, which the account can administer, and whether each web feature is on |
 | `discord_open_dm` | write | Open or retrieve a DM |
 | `discord_send_message` | write | Send or reply with text, up to 10 attachments, or both; optionally silently |
 | `discord_create_attachment_upload` | write | One-time upload URL for a file to attach to `discord_send_message` |
@@ -81,6 +84,8 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_join_guild` | write | Join by invite; requires `confirm: true` |
 | `discord_leave_guild` | write | Leave a guild you do not own; requires `confirm: true` |
 | `discord_replace_guild_layout` | write | Replace the full ordered layout; requires `confirm: true` |
+| `discord_set_guild_web_presence` | write | Turn either web feature on or off and include or exclude channels; a dry run unless `confirm: true` |
+| `discord_set_user_web_presence_setting` | write | Show or hide your message content on Discoverable server web pages; a dry run unless `confirm: true` |
 
 Names, input schemas and behavior annotations follow [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp), except attachments. This server is remote and cannot read paths on your agent's computer, so `attachmentPaths` is replaced by `attachments`, an array of up to 10 entries, each either `{ uploadId }` or `{ filename, data }`. A message needs text, attachments or both. Fetch tools include attachment URLs and metadata.
 
@@ -94,7 +99,17 @@ Uploads hold up to 50 MiB each, expire 15 minutes after creation and are removed
 
 Bytes the agent already holds, such as a file another tool returned inside an Executor program, can go inline as `{ filename, data }` in standard or URL-safe base64 (a `data:` URL also works), up to 10 MiB per message in total. Discord's own limit is 10 MiB per file without Nitro, 50 MiB with Nitro Basic and 500 MiB with Nitro, and 50 or 100 MiB in servers boosted to level 2 or 3. When Discord refuses a file as too large, the error lists these limits and nothing is sent. The server does not fetch files from URLs.
 
-Mentions are disabled on sends unless `allowMentions: true`; edits disable mentions too. Destructive calls reject `confirm: false` before requesting a target. Guild layout replacement requires every current guild exactly once and uses Discord's data version to detect concurrent changes. Its settings patch contains only guild folders and ordering.
+Mentions are disabled on sends unless `allowMentions: true`; edits disable mentions too. Destructive calls reject `confirm: false` before requesting a target; the Web Presence setters instead read the target and return a dry run. Guild layout replacement requires every current guild exactly once and uses Discord's data version to detect concurrent changes. Its settings patch contains only guild folders and ordering.
+
+## Web Presence
+
+Discoverable servers can publish AI Channel Summaries and public Channel Messages on Server Web Pages and in search engines. The tools use the endpoints the Discord web client uses; Discord does not document them, so they may change without notice.
+
+- **Server settings** (Server Settings > Community > Web Presence) are `GET` and `PATCH /guilds/{id}/discoverable-content`, holding `channel_summaries` and `channel_messages`, each `{ enabled, channels: [{ channel_id, eligible, included }] }`. Discord lets only the owner and Administrator members read or change them; others get a 403 explaining this. Bots cannot change them, but this server acts as the user, so the setter works for guilds the account administers. Changes send only what differs, like the client: `enabled` when toggled and `{ channel_id, included }` for eligible channels whose inclusion changes. Channels must appear in the feature's list and be eligible.
+- **Guild-level state for any member** comes from the guild's features: a Discoverable guild has a feature on unless it carries `SWP_CHANNEL_SUMMARIES_DISABLED` or `SWP_CHANNEL_MESSAGES_DISABLED`. The client uses the same rule. `discord_list_guilds` and the audit report it for guilds the account cannot administer.
+- **Your own setting** (User Settings > Data & Privacy, "Show my message content from Discoverable channels on web pages") is `privacy.swp_message_promotion_opted_out` in the settings protobuf at `/users/@me/settings-proto/1`, stored inverted. Until it is first changed, `source` is `"default"` and `showMessageContent` is null: Discord's regional default applies (off in the EU, UK, Canada, Brazil, Australia and South Korea) and teen accounts are locked off. The client learns that default and the lock only from the gateway READY event, which these REST reads do not open. The setter patches only that field with the data version, like guild layout.
+
+Both setters read the current value first. Without `confirm: true` they return `result: "dry_run"` with the changes they would make and send no write. With it they return `"applied"` and the saved value, or `"unchanged"` when nothing differs. The audit makes one settings request per Discoverable guild the account administers; a failure there is reported on that guild (`source: "settings_unreadable"`) with its features instead of failing the audit. These tools were built against the web client's code and tested with fakes. No live Discord request was made while developing them.
 
 Interactions return `submitted: true` after Discord accepts the request. Fetch messages to read the result. Completing modals, attachment arguments and command autocomplete are unavailable; use Discord for those. Slash arguments support strings, numbers, booleans, IDs and declared choices, including subcommands. REST failures are returned explicitly. Writes are never retried automatically because they may already have reached Discord.
 
