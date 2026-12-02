@@ -1,0 +1,181 @@
+import { Result } from "better-result";
+import { z } from "zod";
+import type { CdpError } from "./cdp";
+import { ClientBrowserError, type ClientBrowser, type ClientLauncher } from "./launcher";
+
+/**
+ * Runs the Discord web client (with Vencord and the discord-mcp bridge plugin)
+ * on demand, one browser per Discord account. The first call starts it, logs
+ * in from the stored token and waits for the client's READY; later calls reuse
+ * it; it closes after `idleMs` without calls, ending that Discord session.
+ */
+export type ClientAccount = {
+  /** Unique per stored Discord account; one browser runs per key. */
+  readonly key: string;
+  readonly token: string;
+  /** The Discord user the token belongs to; a different logged-in user is refused. */
+  readonly userId: string;
+};
+export type ClientSessionDeps = {
+  readonly launch: ClientLauncher;
+  readonly idleMs: number;
+  readonly readyTimeoutMs: number;
+  readonly pollMs: number;
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Promise<void>;
+  /** The page to open; the login script only runs on its origin. Defaults to Discord's web app. */
+  readonly appUrl?: string;
+};
+
+const DISCORD_APP = "https://discord.com/app";
+const BRIDGE = 'globalThis[Symbol.for("discord-mcp.client")]';
+const answerSchema = z.union([z.object({ ok: z.literal(true), value: z.unknown() }), z.object({ ok: z.literal(false), error: z.string() })]);
+const evaluateSchema = z.object({ result: z.object({ value: z.unknown().optional() }), exceptionDetails: z.unknown().optional() });
+
+/**
+ * Sets the token in an isolated world before Discord's own scripts run, so the
+ * client starts logged in. Isolated worlds share the origin's local storage but
+ * not Discord's globals. Removed once the client is ready.
+ */
+const bootScript = (token: string, origin: string) =>
+  `if (location.origin === ${JSON.stringify(origin)} && localStorage.getItem("token") === null) localStorage.setItem("token", ${JSON.stringify(JSON.stringify(token))});`;
+
+type Session = { readonly browser: ClientBrowser; readonly sessionId: string; timer: ReturnType<typeof setTimeout> | null };
+
+const bridgeError = (message: string) => new ClientBrowserError({ reason: "bridge", message });
+const fromCdp = (reason: ClientBrowserError["reason"], context: string) => (error: CdpError) =>
+  new ClientBrowserError({ reason, message: `${context} ${error.message}` });
+
+const create = (deps: ClientSessionDeps) => {
+  const appUrl = deps.appUrl ?? DISCORD_APP;
+  const sessions = new Map<string, Session>();
+  const queues = new Map<string, Promise<unknown>>();
+  const serial = <T>(key: string, op: () => Promise<T>): Promise<T> => {
+    const previous = queues.get(key) ?? Promise.resolve();
+    const next = previous.then(op, op);
+    queues.set(key, next.catch(() => undefined));
+    return next;
+  };
+
+  const evaluate = async (session: { browser: ClientBrowser; sessionId: string }, tool: string) => {
+    const expression = `(async () => { const bridge = ${BRIDGE}; return bridge === undefined ? null : await bridge.call(${JSON.stringify(tool)}); })()`;
+    const sent = await session.browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session.sessionId);
+    if (sent.isErr()) return Result.err(fromCdp("bridge", `Could not reach the Discord client for "${tool}".`)(sent.error));
+    const parsed = evaluateSchema.safeParse(sent.value);
+    if (!parsed.success || parsed.data.exceptionDetails !== undefined)
+      return Result.err(bridgeError(`The Discord client threw while running "${tool}". Nothing was sent by this tool.`));
+    const raw = parsed.data.result.value;
+    if (raw === null || raw === undefined) return Result.ok(null);
+    if (typeof raw !== "string") return Result.err(bridgeError(`The discord-mcp bridge returned an unreadable answer for "${tool}".`));
+    const answer = Result.try(() => answerSchema.safeParse(JSON.parse(raw)));
+    if (answer.isErr() || !answer.value.success) return Result.err(bridgeError(`The discord-mcp bridge returned an unreadable answer for "${tool}".`));
+    const data = answer.value.data;
+    return data.ok ? Result.ok({ value: data.value }) : Result.err(bridgeError(data.error));
+  };
+
+  const close = async (key: string) => {
+    const session = sessions.get(key);
+    if (session === undefined) return Result.ok(undefined);
+    sessions.delete(key);
+    if (session.timer !== null) clearTimeout(session.timer);
+    return session.browser.close();
+  };
+
+  const start = async (account: ClientAccount): Promise<Result<Session, ClientBrowserError>> => {
+    const launched = await deps.launch();
+    if (launched.isErr()) return launched;
+    const browser = launched.value;
+    const fail = async (error: ClientBrowserError) => {
+      await browser.close();
+      return Result.err(error);
+    };
+    const step = async (method: string, params: Record<string, unknown>, sessionId?: string) => {
+      const sent = await browser.cdp.send(method, params, sessionId);
+      return sent.isErr() ? Result.err(fromCdp("launch", "The Discord client browser could not be prepared.")(sent.error)) : sent;
+    };
+    const created = await step("Target.createTarget", { url: "about:blank" });
+    if (created.isErr()) return fail(created.error);
+    const target = z.object({ targetId: z.string() }).safeParse(created.value);
+    if (!target.success) return fail(bridgeError("The browser did not return a page for the Discord client."));
+    const attached = await step("Target.attachToTarget", { targetId: target.data.targetId, flatten: true });
+    if (attached.isErr()) return fail(attached.error);
+    const attachment = z.object({ sessionId: z.string() }).safeParse(attached.value);
+    if (!attachment.success) return fail(bridgeError("The browser did not attach to the Discord client page."));
+    const sessionId = attachment.data.sessionId;
+
+    // Headless Chromium names itself HeadlessChrome in its user agent; present as the Chrome it is.
+    const version = await step("Browser.getVersion", {});
+    if (version.isErr()) return fail(version.error);
+    const userAgent = z.object({ userAgent: z.string() }).safeParse(version.value);
+    if (userAgent.success && userAgent.data.userAgent.includes("HeadlessChrome")) {
+      const overridden = await step("Emulation.setUserAgentOverride", { userAgent: userAgent.data.userAgent.replace("HeadlessChrome", "Chrome") }, sessionId);
+      if (overridden.isErr()) return fail(overridden.error);
+    }
+    const page = await step("Page.enable", {}, sessionId);
+    if (page.isErr()) return fail(page.error);
+    const boot = await step("Page.addScriptToEvaluateOnNewDocument", { source: bootScript(account.token, new URL(appUrl).origin), worldName: "discord-mcp-boot" }, sessionId);
+    if (boot.isErr()) return fail(boot.error);
+    const identifier = z.object({ identifier: z.string() }).safeParse(boot.value);
+    if (!identifier.success) return fail(bridgeError("The browser did not accept the Discord login script."));
+    const navigated = await step("Page.navigate", { url: appUrl }, sessionId);
+    if (navigated.isErr()) return fail(navigated.error);
+
+    const deadline = deps.now() + deps.readyTimeoutMs;
+    for (;;) {
+      const ready = await evaluate({ browser, sessionId }, "ready");
+      if (ready.isOk() && ready.value !== null) {
+        const state = z.object({ userId: z.string().nullable() }).safeParse(ready.value.value);
+        if (state.success && state.data.userId !== null) {
+          if (state.data.userId !== account.userId)
+            return fail(
+              new ClientBrowserError({
+                reason: "account",
+                message: "The Discord client logged in as a different account than this connection's. It was closed and nothing was sent.",
+              }),
+            );
+          break;
+        }
+      }
+      if (browser.hasExited()) return fail(new ClientBrowserError({ reason: "launch", message: "The Discord client browser exited while starting. Nothing was sent to Discord by this tool." }));
+      if (deps.now() >= deadline)
+        return fail(
+          new ClientBrowserError({
+            reason: "login",
+            message: `The Discord client did not finish logging in within ${Math.round(deps.readyTimeoutMs / 1000)} seconds. The stored login may be rejected, Discord may be asking for verification, or the client changed. It was closed and this tool sent nothing.`,
+          }),
+        );
+      await deps.sleep(deps.pollMs);
+    }
+    const removed = await step("Page.removeScriptToEvaluateOnNewDocument", { identifier: identifier.data.identifier }, sessionId);
+    if (removed.isErr()) return fail(removed.error);
+    return Result.ok({ browser, sessionId, timer: null });
+  };
+
+  /** Runs one bridge tool for the account, starting its client if needed, and restarts the idle timer. */
+  const call = (account: ClientAccount, tool: string): Promise<Result<unknown, ClientBrowserError>> =>
+    serial(account.key, async () => {
+      let session = sessions.get(account.key);
+      if (session !== undefined && session.browser.hasExited()) {
+        await close(account.key);
+        session = undefined;
+      }
+      if (session === undefined) {
+        const started = await start(account);
+        if (started.isErr()) return started;
+        session = started.value;
+        sessions.set(account.key, session);
+      }
+      if (session.timer !== null) clearTimeout(session.timer);
+      const answer = await evaluate(session, tool);
+      const current = session;
+      current.timer = setTimeout(() => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))), deps.idleMs);
+      current.timer.unref?.();
+      if (answer.isErr()) return answer;
+      return answer.value === null ? Result.err(bridgeError(`The discord-mcp bridge is not loaded in the Discord client, so "${tool}" did not run.`)) : Result.ok(answer.value.value);
+    });
+
+  return { call, close: (key: string) => serial(key, () => close(key)), open: (key: string) => sessions.has(key) } as const;
+};
+
+export type ClientSession = ReturnType<typeof create>;
+export const ClientSession = { create, bootScript } as const;

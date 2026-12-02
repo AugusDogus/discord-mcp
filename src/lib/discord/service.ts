@@ -45,9 +45,12 @@ export type DiscordServiceDeps = {
   readonly sessions: DiscordPresence;
   readonly credentials: DiscordCredentials;
   readonly rejected: () => Promise<Result<unknown, { readonly message: string }>>;
+  /** The account's Discord web client (DISCORD_MCP_CLIENT=vencord); tools that support it read its state instead of calling REST. */
+  readonly client?: DiscordClient;
 };
+export type DiscordClient = { readonly call: (tool: string) => Promise<Result<unknown, { readonly message: string }>> };
 
-const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) => {
+const create = ({ rest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
   const { record, token } = credentials;
   const fail = (operation: string, message: string) => Result.err(DiscordRest.error(operation, null, message));
   const confirmed = (value: boolean, operation: string) =>
@@ -92,8 +95,18 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
     }
   };
   const applications = DiscordApplications.create(rest, write);
+  /** From the web client's own stores when it runs, else from REST. */
+  const guildList = async () => {
+    if (client === undefined) return DiscordGuilds.list(rest);
+    const answer = await client.call("listGuilds");
+    if (answer.isErr()) return Result.err(DiscordRest.error("list guilds", null, answer.error.message));
+    const parsed = z.array(Api.guild).safeParse(answer.value);
+    return parsed.success
+      ? Result.ok(parsed.data)
+      : Result.err(DiscordRest.error("list guilds", null, "The Discord client returned guilds in an unexpected shape. The discord-mcp bridge may need updating for this Discord version."));
+  };
   const listGuilds = async (options: { onlyAdministrable?: boolean } = {}) => {
-    const guilds = await DiscordGuilds.list(rest);
+    const guilds = await guildList();
     if (guilds.isErr()) return guilds;
     const summaries = guilds.value.map((guild) => DiscordGuilds.summarize(guild, record.user.id));
     return Result.ok(options.onlyAdministrable ? summaries.filter((guild) => guild.administrator) : summaries);
