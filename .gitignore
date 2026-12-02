@@ -48,5 +48,8 @@ next-env.d.ts
 # self-hosting data and env
 /data/
 
+# local Vencord extension builds (bun vencord/build.ts .vencord-extension)
+/.vencord-extension/
+
 # demo recording output (scripts/demo/record.ts)
 /.demo/
