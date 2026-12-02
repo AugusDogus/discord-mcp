@@ -30,6 +30,8 @@ const guild = z.object({
   owner: z.boolean().optional(),
   icon: z.string().nullable().optional(),
   features: z.array(z.string()).optional(),
+  /** The account's permission bitfield as a decimal string; only `/users/@me/guilds` includes it. */
+  permissions: z.string().regex(/^\d+$/).optional(),
 });
 const message = z.object({
   id,

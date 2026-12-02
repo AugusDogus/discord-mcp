@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import { z } from "zod";
+import { PreloadedUserSettings } from "discord-protos";
 import { AttachmentUploads } from "@/lib/discord/attachment-uploads";
 import { message, serviceHarness } from "@/lib/discord/testing/fake-service";
 import type { McpScope } from "@/lib/oauth/scopes";
@@ -36,6 +37,11 @@ const requests: Readonly<Record<string, Record<string, unknown>>> = {
   discord_leave_guild: { guildId: "123", confirm: false },
   discord_get_guild_layout: {},
   discord_replace_guild_layout: { folders: [{ guildIds: ["123"] }], confirm: false },
+  discord_get_guild_web_presence: { guildId: "123" },
+  discord_set_guild_web_presence: { guildId: "123", channelMessages: { enabled: false } },
+  discord_get_user_web_presence_setting: {},
+  discord_set_user_web_presence_setting: { showMessageContent: false },
+  discord_audit_web_presence: {},
   get_status: {},
 };
 const reads = new Set([
@@ -49,6 +55,9 @@ const reads = new Set([
   "discord_search_messages",
   "discord_get_poll_results",
   "discord_get_guild_layout",
+  "discord_get_guild_web_presence",
+  "discord_get_user_web_presence_setting",
+  "discord_audit_web_presence",
   "get_status",
 ]);
 const rpc = async (
@@ -290,4 +299,37 @@ test("inline base64 attachments send without an upload", async () => {
   );
   expect(sent.isError).toBeUndefined();
   expect(h.multiparts[0]?.files).toEqual([{ field: "files[0]", filename: "notes.txt", bytes: new Uint8Array(Buffer.from("hello")) }]);
+});
+test("Web Presence setters default to a dry run over HTTP: confirm is optional and omitting it sends only reads", async () => {
+  const response = await json(await rpc(["discord:write"], "tools/list"));
+  const tools = z
+    .object({ result: z.object({ tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ required: z.array(z.string()).optional() }) })) }) })
+    .parse(response).result.tools;
+  expect(tools.find((tool) => tool.name === "discord_set_guild_web_presence")?.inputSchema.required).toEqual(["guildId"]);
+  expect(tools.find((tool) => tool.name === "discord_set_user_web_presence_setting")?.inputSchema.required).toEqual(["showMessageContent"]);
+  const content = { enabled: true, channels: [{ channel_id: "10", eligible: true, included: true }] };
+  const settings = PreloadedUserSettings.toBase64(PreloadedUserSettings.create({ versions: { dataVersion: 1 } }));
+  const h = serviceHarness([
+    [{ id: "123", name: "Test", permissions: "32", features: ["DISCOVERABLE"] }],
+    { channel_summaries: content, channel_messages: content },
+    [{ id: "10", type: 0, name: "general" }],
+    { settings },
+  ]);
+  const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service) };
+  for (const [name, args] of [
+    ["discord_set_guild_web_presence", requests.discord_set_guild_web_presence],
+    ["discord_set_user_web_presence_setting", requests.discord_set_user_web_presence_setting],
+  ] as const) {
+    const called = await call(name, args ?? {}, extras);
+    expect(called.isError).toBeUndefined();
+    expect(JSON.parse(called.content[0]?.text ?? "")).toMatchObject({ result: "dry_run" });
+  }
+  expect(h.calls.map((item) => item.method)).toEqual(["GET", "GET", "GET", "GET"]);
+});
+test("discord_list_guilds filters to administrable guilds over HTTP", async () => {
+  const h = serviceHarness([[{ id: "1", name: "Admin", permissions: "8" }, { id: "2", name: "Member", permissions: "0" }]]);
+  const listed = result.parse(
+    await json(await rpc(["discord:read"], "tools/call", { name: "discord_list_guilds", arguments: { onlyAdministrable: true } }, { service: async () => Result.ok(h.service) })),
+  ).result;
+  expect(JSON.parse(listed.content[0]?.text ?? "")).toMatchObject([{ id: "1", administrator: true, discoverable: false, canChangeWebPresence: false }]);
 });
