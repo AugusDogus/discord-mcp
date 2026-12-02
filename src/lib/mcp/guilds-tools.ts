@@ -13,10 +13,20 @@ export function registerGuildsTools(server: McpServer, ctx: DiscordMcpContext): 
     {
       scopeChallenge: ToolScope.challenge(ToolScope.read),
       title: "List Discord guilds",
-      description: "List every guild available to the logged-in account.",
+      description:
+        "List every guild available to the logged-in account, with the account's permission bitfield, effective owner, administrator and manageGuild flags, canChangeWebPresence (owner or Administrator), discoverable, and the guild-level Web Presence state from its features.",
+      inputSchema: z.object({
+        onlyAdministrable: z
+          .boolean()
+          .describe("Only guilds the account owns or holds Administrator in")
+          .optional(),
+      }),
       annotations: readAnnotations,
     },
-    async () => ToolRunner.run(ctx, ToolScope.read, async (discord) => discord.listGuilds()),
+    async ({ onlyAdministrable }) =>
+      ToolRunner.run(ctx, ToolScope.read, async (discord) =>
+        discord.listGuilds(onlyAdministrable === undefined ? {} : { onlyAdministrable }),
+      ),
   );
   server.registerTool(
     "discord_list_guild_channels",

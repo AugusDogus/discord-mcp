@@ -4,6 +4,7 @@ import { registerInteractionsTools } from "./interactions-tools";
 import { registerGuildsTools } from "./guilds-tools";
 import { registerPollsTools } from "./polls-tools";
 import { registerApplicationsTools } from "./applications-tools";
+import { registerWebPresenceTools } from "./web-presence-tools";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { DiscordMcpContext, DiscordToolRegistrar } from "./context";
 
@@ -16,7 +17,15 @@ const instructions = [
   "When a call fails asking for two-factor verification, retry it with mfa: { ticket, type, code }. For SMS, call discord_send_mfa_sms with the ticket first.",
 ].join("\n");
 
-const registrars: readonly DiscordToolRegistrar[] = [registerAccountTools, registerMessagesTools, registerPollsTools, registerInteractionsTools, registerGuildsTools, registerApplicationsTools];
+const registrars: readonly DiscordToolRegistrar[] = [
+  registerAccountTools,
+  registerMessagesTools,
+  registerPollsTools,
+  registerInteractionsTools,
+  registerGuildsTools,
+  registerApplicationsTools,
+  registerWebPresenceTools,
+];
 
 /**
  * Builds a fresh MCP server bound to one authenticated grant. Called once per
