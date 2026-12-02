@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Result } from "better-result";
 import { CdpError } from "./cdp";
 import { ClientSession } from "./client-session";
+import type { CdpListener } from "./cdp";
 import type { ClientBrowser } from "./launcher";
 
 const token = "test-token-not-real";
@@ -9,8 +10,11 @@ const account = { key: "account-1", token, userId: "123" };
 const answer = (value: unknown) => JSON.stringify({ ok: true, value });
 
 /** A fake browser whose bridge answers `ready` after `readyAfter` polls. */
-const harness = (options: { readyAfter?: number; userId?: string; tools?: Record<string, string> } = {}) => {
+const harness = (options: { readyAfter?: number; userId?: string; invisible?: boolean; tools?: Record<string, string> } = {}) => {
   const calls: { method: string; params: Record<string, unknown>; sessionId?: string }[] = [];
+  const listeners = new Map<string, CdpListener>();
+  const forgotten: string[] = [];
+  const idles: number[] = [];
   let launched = 0;
   let closed = 0;
   let readyPolls = 0;
@@ -26,6 +30,10 @@ const harness = (options: { readyAfter?: number; userId?: string; tools?: Record
       },
       cdp: {
         closed: () => exited,
+        on: (method, listener) => {
+          listeners.set(method, listener);
+          return () => void listeners.delete(method);
+        },
         send: async (method, params, sessionId) => {
           calls.push({ method, params, ...(sessionId === undefined ? {} : { sessionId }) });
           switch (method) {
@@ -41,7 +49,8 @@ const harness = (options: { readyAfter?: number; userId?: string; tools?: Record
               const expression = String(params.expression);
               if (expression.includes('call("ready")')) {
                 readyPolls++;
-                return Result.ok({ result: { value: readyPolls > (options.readyAfter ?? 0) ? answer({ userId: options.userId ?? "123" }) : null } });
+                const ready = answer({ userId: options.userId ?? "123", invisible: options.invisible ?? true });
+                return Result.ok({ result: { value: readyPolls > (options.readyAfter ?? 0) ? ready : null } });
               }
               const tool = Object.entries(options.tools ?? {}).find(([name]) => expression.includes(`call("${name}")`));
               return tool ? Result.ok({ result: { value: tool[1] } }) : Result.err(new CdpError({ method, message: "unexpected" }));
@@ -54,11 +63,21 @@ const harness = (options: { readyAfter?: number; userId?: string; tools?: Record
     };
   };
   const session = ClientSession.create({
-    launch: async () => {
-      launched++;
-      return Result.ok(browser());
+    launcher: {
+      launch: async () => {
+        launched++;
+        return Result.ok(browser());
+      },
+      forget: async (key) => {
+        forgotten.push(key);
+        return Result.ok(undefined);
+      },
     },
-    idleMs: 20,
+    idleMs: () => {
+      const idle = 20 + idles.length * 10;
+      idles.push(idle);
+      return idle;
+    },
     readyTimeoutMs: 1_000,
     pollMs: 100,
     now: () => clock,
@@ -66,7 +85,7 @@ const harness = (options: { readyAfter?: number; userId?: string; tools?: Record
       clock += ms;
     },
   });
-  return { session, calls, counts: () => ({ launched, closed, readyPolls }) };
+  return { session, calls, listeners, forgotten, idles, counts: () => ({ launched, closed, readyPolls }) };
 };
 
 test("the first call starts the client logged in from the token, waits for READY, then removes the login script", async () => {
@@ -75,6 +94,7 @@ test("the first call starts the client logged in from the token, waits for READY
   expect(h.calls.map((call) => call.method)).toEqual([
     "Target.createTarget",
     "Target.attachToTarget",
+    "Fetch.enable",
     "Browser.getVersion",
     "Emulation.setUserAgentOverride",
     "Page.enable",
@@ -95,7 +115,7 @@ test("the first call starts the client logged in from the token, waits for READY
   });
   expect(h.calls.filter((call) => call.method === "Runtime.evaluate").every((call) => call.sessionId === "session-1")).toBe(true);
 });
-test("later calls reuse the running client, and it closes after the idle timeout", async () => {
+test("later calls reuse the running client, and it closes after an idle time drawn for each session", async () => {
   const h = harness({ tools: { listGuilds: answer([]) } });
   await h.session.call(account, "listGuilds");
   await h.session.call(account, "listGuilds");
@@ -105,7 +125,52 @@ test("later calls reuse the running client, and it closes after the idle timeout
   expect(h.session.open(account.key)).toBe(false);
   await h.session.call(account, "listGuilds");
   expect(h.counts().launched).toBe(2);
+  expect(h.idles).toEqual([20, 30]);
   await h.session.close(account.key);
+  expect(h.forgotten).toEqual([]);
+});
+test("Discord's fast-connect script is blocked on the client's page so the client identifies itself", async () => {
+  const h = harness({ tools: { listGuilds: answer([]) } });
+  await h.session.call(account, "listGuilds");
+  expect(h.calls.find((call) => call.method === "Fetch.enable")).toEqual({
+    method: "Fetch.enable",
+    params: { patterns: [{ urlPattern: "*/assets/fast-connect.*", requestStage: "Request" }] },
+    sessionId: "session-1",
+  });
+  const paused = h.listeners.get("Fetch.requestPaused");
+  paused?.({ requestId: "request-1" }, "other-session");
+  paused?.({ requestId: "request-2" }, "session-1");
+  expect(h.calls.filter((call) => call.method === "Fetch.failRequest")).toEqual([
+    { method: "Fetch.failRequest", params: { requestId: "request-2", errorReason: "BlockedByClient" }, sessionId: "session-1" },
+  ]);
+  await h.session.close(account.key);
+});
+test("a client that connected without staying invisible is closed before any tool runs", async () => {
+  const h = harness({ invisible: false, tools: { listGuilds: answer([]) } });
+  const result = await h.session.call(account, "listGuilds");
+  expect(result.isErr() && result.error.reason).toBe("presence");
+  expect(h.counts().closed).toBe(1);
+  expect(h.calls.some((call) => String(call.params.expression).includes('call("listGuilds")'))).toBe(false);
+});
+test("forget closes the client and deletes the account's profile", async () => {
+  const h = harness({ tools: { listGuilds: answer([]) } });
+  await h.session.call(account, "listGuilds");
+  expect((await h.session.forget(account.key)).isOk()).toBe(true);
+  expect(h.counts().closed).toBe(1);
+  expect(h.forgotten).toEqual([account.key]);
+  expect(h.session.open(account.key)).toBe(false);
+});
+test("the login script sets the stored token unless the kept profile already holds it", () => {
+  const script = ClientSession.bootScript(token, "https://discord.com");
+  const run = (stored: string | null) => {
+    const writes: string[] = [];
+    const localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => void writes.push(value) };
+    new Function("location", "localStorage", script)({ origin: "https://discord.com" }, localStorage);
+    return writes;
+  };
+  expect(run(null)).toEqual([JSON.stringify(token)]);
+  expect(run(JSON.stringify("an-older-token"))).toEqual([JSON.stringify(token)]);
+  expect(run(JSON.stringify(token))).toEqual([]);
 });
 test("a client logged in as another account is closed before any tool runs", async () => {
   const h = harness({ userId: "999", tools: { listGuilds: answer([]) } });

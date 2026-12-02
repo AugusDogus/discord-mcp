@@ -32,6 +32,17 @@ describe("Discord browser login", () => {
     expect(JSON.stringify(await h.login.poll("123"))).not.toContain(token.token);
   });
 
+  test("a saved login hands its profile to the account's client browser; a failed one does not", async () => {
+    const h = createHarness({ handoff: (accountId) => `/client/handoff/${accountId}` });
+    (await h.login.start("123", "dark")).unwrap();
+    (await h.login.report(h.secret(), token)).unwrap();
+    expect(h.keptAt).toEqual(["/client/handoff/account-1"]);
+    const failed = createHarness({ handoff: (accountId) => `/client/handoff/${accountId}`, save: async () => Result.err({ message: "storage failed" }) });
+    (await failed.login.start("123", "dark")).unwrap();
+    expect((await failed.login.report(failed.secret(), token)).isErr()).toBe(true);
+    expect(failed.keptAt).toEqual([undefined]);
+  });
+
   test("a visible captcha shows the stream at once; unknown screens wait out the grace period", async () => {
     const h = createHarness();
     const grace = LoginBrowser.UNKNOWN_GRACE_MS;

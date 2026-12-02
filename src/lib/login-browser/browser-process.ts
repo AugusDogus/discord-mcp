@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { Result } from "better-result";
 import { LoginBrowserError } from "./error";
 
@@ -8,7 +8,12 @@ export type ColorScheme = "light" | "dark";
 export type BrowserHandle = {
   readonly exited: Promise<void>;
   readonly hasExited: () => boolean;
-  readonly close: () => Promise<Result<void, LoginBrowserError>>;
+  /**
+   * Stops Chromium and deletes its RAM profile, or with `keepAt` moves the
+   * profile there (without the extension and its secret) for the account's
+   * client browser. A failed move still deletes it.
+   */
+  readonly close: (keepAt?: string) => Promise<Result<void, LoginBrowserError>>;
 };
 export type BrowserLauncher = (secret: string, colorScheme: ColorScheme) => Promise<Result<BrowserHandle, LoginBrowserError>>;
 
@@ -68,12 +73,20 @@ const create = (config: Config): BrowserLauncher => async (secret, colorScheme) 
       return {
         exited,
         hasExited: () => done,
-        close: () => Result.tryPromise({
+        close: (keepAt) => Result.tryPromise({
           try: async () => {
             if (!done) {
               child.kill("SIGTERM");
               const timer = setTimeout(() => { if (!done) child.kill("SIGKILL"); }, config.stopTimeoutMs);
               try { await exited; } finally { clearTimeout(timer); }
+            }
+            if (keepAt !== undefined) {
+              await Result.tryPromise(async () => {
+                await rm(join(directory, "login-extension"), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+                await mkdir(dirname(keepAt), { recursive: true, mode: 0o700 });
+                await rm(keepAt, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+                await rename(directory, keepAt);
+              });
             }
             await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
           },
