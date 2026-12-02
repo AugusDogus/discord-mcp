@@ -1,5 +1,6 @@
 import { Result } from "better-result";
 import { getDb } from "@/lib/db/client";
+import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { DiscordAccountLease } from "@/lib/discord/account-lease";
 import { DiscordAccountStore } from "@/lib/discord/account-store";
 import { DiscordRest } from "@/lib/discord/rest";
@@ -26,6 +27,7 @@ const get = (): LoginBrowser => {
       if (signal.aborted) return Result.err({ message: "The Discord login was stopped before saving. Stored accounts were not changed." });
       return DiscordAccountStore.save(getDb(), userId, login);
     }),
+    handoff: ClientBrowserRuntime.handoffDir,
     now: Date.now,
     idleMs: 15 * 60_000,
     unknownMs: LoginBrowser.UNKNOWN_GRACE_MS,

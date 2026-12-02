@@ -9,24 +9,26 @@ export const createHarness = (overrides: Partial<LoginBrowserDeps> = {}) => {
   let now = 0;
   let done = false;
   let closed = 0;
+  const keptAt: (string | undefined)[] = [];
   let resolveExit = () => {};
   const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
   const exit = () => { done = true; resolveExit(); };
   const browser: BrowserHandle = {
     exited,
     hasExited: () => done,
-    close: async () => { closed++; exit(); return Result.ok(undefined); },
+    close: async (keepAt) => { closed++; keptAt.push(keepAt); exit(); return Result.ok(undefined); },
   };
   const operations: string[] = [];
   const deps: LoginBrowserDeps = {
     launch: async (value) => { secret = value; operations.push("launch"); return Result.ok(browser); },
     verify: async () => { operations.push("verify"); return Result.ok(TEST_USER); },
-    save: async () => { operations.push("save"); return Result.ok(undefined); },
+    save: async () => { operations.push("save"); return Result.ok({ id: "account-1" }); },
+    handoff: () => null,
     now: () => now,
     idleMs: 60_000,
     unknownMs: LoginBrowser.UNKNOWN_GRACE_MS,
     ...overrides,
   };
   const login = LoginBrowser.create(deps);
-  return { login, deps, secret: () => secret, advance: (ms: number) => { now += ms; }, exit, closed: () => closed, operations };
+  return { login, deps, secret: () => secret, advance: (ms: number) => { now += ms; }, exit, closed: () => closed, keptAt, operations };
 };

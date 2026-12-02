@@ -55,3 +55,30 @@ test("a launch failure removes its private config and any profile left by a serv
     expect(await readdir(profileRoot)).toEqual([]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("closing with keepAt moves the logged-in profile there without the extension or its secret", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "discord-browser-test-"));
+  try {
+    const extensionPath = join(directory, "extension");
+    const profileRoot = join(directory, "profiles");
+    const chromiumPath = join(directory, "fake-chromium");
+    const keepAt = join(directory, "client", "handoff", "account-1");
+    await mkdir(extensionPath);
+    await writeFile(join(extensionPath, "manifest.json"), '{"manifest_version":3}');
+    await writeFile(chromiumPath, '#!/bin/sh\nmkdir -p "$XDG_CONFIG_HOME"\ntouch "$XDG_CONFIG_HOME/logged-in"\nexec sleep 60\n');
+    await chmod(chromiumPath, 0o700);
+    const launch = BrowserProcess.create({ extensionPath, profileRoot, chromiumPath, stopTimeoutMs: 100 });
+    const browser = (await launch("test-secret-not-real", "light")).unwrap();
+    const [entry] = await readdir(profileRoot);
+    if (entry === undefined) throw new Error("no profile");
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (await stat(join(profileRoot, entry, "config", "logged-in")).then(() => true, () => false)) break;
+      await Bun.sleep(10);
+    }
+    (await browser.close(keepAt)).unwrap();
+    expect(await readdir(profileRoot)).toEqual([]);
+    expect(await readdir(keepAt)).toEqual(["config"]);
+    expect(await readdir(join(keepAt, "config"))).toEqual(["logged-in"]);
+    expect((await stat(join(directory, "client", "handoff"))).mode & 0o777).toBe(0o700);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

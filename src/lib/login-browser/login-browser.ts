@@ -9,7 +9,9 @@ import { LoginReport } from "./report";
 export type LoginBrowserDeps = {
   readonly launch: BrowserLauncher;
   readonly verify: (token: string) => Promise<Result<DiscordUser, { readonly message: string }>>;
-  readonly save: (userId: string, login: { readonly token: string; readonly user: DiscordUser }, signal: AbortSignal) => Promise<Result<unknown, { readonly message: string }>>;
+  readonly save: (userId: string, login: { readonly token: string; readonly user: DiscordUser }, signal: AbortSignal) => Promise<Result<{ readonly id: string }, { readonly message: string }>>;
+  /** Where to keep the logged-in profile for the saved account's client browser, or null to delete it. */
+  readonly handoff: (accountId: string) => string | null;
   readonly now: () => number;
   readonly idleMs: number;
   /** How long no QR, scan or captcha may be seen before the live browser is shown. */
@@ -52,12 +54,12 @@ const create = (deps: LoginBrowserDeps) => {
     const expected = Buffer.from(state.secret);
     return supplied.length === expected.length && timingSafeEqual(supplied, expected);
   };
-  const finish = async (current: Active, view: LoginView): Promise<Result<void, LoginBrowserError>> => {
+  const finish = async (current: Active, view: LoginView, keepAt?: string): Promise<Result<void, LoginBrowserError>> => {
     clearTimeout(current.timer);
     current.controller.abort();
     // Drop the secret before waiting on Chromium or filesystem cleanup.
     state = { ...current, kind: "closing", view };
-    const closed = await current.browser.close();
+    const closed = await current.browser.close(keepAt);
     if (closed.isErr()) {
       state = { ...current, kind: "closing", view: { stage: "error", message: closed.error.message } };
       return closed;
@@ -146,7 +148,7 @@ const create = (deps: LoginBrowserDeps) => {
           if (verified.isErr()) return fail(current, new LoginBrowserError({ reason: "verify", message: verified.error.message }));
           const saved = await deps.save(current.userId, { token: report.token, user: verified.value }, current.controller.signal);
           if (saved.isErr()) return fail(current, new LoginBrowserError({ reason: "save", message: saved.error.message }));
-          return finish(current, { stage: "loggedIn" });
+          return finish(current, { stage: "loggedIn" }, deps.handoff(saved.value.id) ?? undefined);
         }
       }
     }),

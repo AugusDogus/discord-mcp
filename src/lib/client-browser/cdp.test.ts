@@ -61,3 +61,18 @@ test("a command without a reply times out", async () => {
   const result = await cdp.send("Browser.getVersion", {});
   expect(result.isErr() && result.error.message).toContain("did not answer");
 });
+test("events reach listeners for their method until unsubscribed, without settling commands", async () => {
+  const { cdp, reply } = pipe();
+  const seen: unknown[] = [];
+  const off = cdp.on("Fetch.requestPaused", (params, sessionId) => seen.push({ params, sessionId }));
+  const pending = cdp.send("Fetch.enable", {});
+  await tick();
+  reply({ method: "Fetch.requestPaused", params: { requestId: "r1" }, sessionId: "session-1" });
+  reply({ method: "Page.loadEventFired", params: {} });
+  reply({ id: 1, result: {} });
+  expect((await pending).isOk()).toBe(true);
+  off();
+  reply({ method: "Fetch.requestPaused", params: { requestId: "r2" } });
+  await tick();
+  expect(seen).toEqual([{ params: { requestId: "r1" }, sessionId: "session-1" }]);
+});

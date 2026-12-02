@@ -27,7 +27,7 @@ RUN bun vencord/build.ts /vencord-extension --typecheck
 # Discord's interaction gateway refuses Node (src/lib/discord/bun-websocket.ts).
 FROM ghcr.io/linuxserver/baseimage-selkies:debiantrixie
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium \
+ && apt-get install -y --no-install-recommends chromium xvfb \
  && apt-get autoclean \
  && rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
