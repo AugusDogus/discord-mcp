@@ -12,6 +12,17 @@ RUN bun run build:login-extension /app/login-extension \
  && bun build src/lib/db/migrate.ts --target=node --format=esm --external @libsql/client --outfile .next/standalone/migrate.mjs \
  && bun build docker/prepare.ts --target=node --format=esm --outfile .next/standalone/prepare.mjs
 
+# Vencord's Chromium extension with the discord-mcp bridge plugin, from a
+# pinned Vencord commit (vencord/build.ts). Used only with DISCORD_MCP_CLIENT=vencord.
+FROM node:22-bookworm-slim AS vencord
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY vencord ./vencord
+RUN bun vencord/build.ts /vencord-extension --typecheck
+
 # Selkies supplies Wayland, the streamed desktop, nginx and s6. Keep Bun:
 # Discord's interaction gateway refuses Node (src/lib/discord/bun-websocket.ts).
 FROM ghcr.io/linuxserver/baseimage-selkies:debiantrixie
@@ -52,6 +63,8 @@ ENV TITLE=discord-mcp \
     DATABASE_URL=file:/data/discord-mcp.db \
     DISCORD_MCP_MIGRATIONS_DIR=/app/drizzle \
     DISCORD_MCP_LOGIN_BROWSER_DIR=/dev/shm/discord-mcp-browser \
+    DISCORD_MCP_CLIENT_BROWSER_DIR=/dev/shm/discord-mcp-client \
+    DISCORD_MCP_VENCORD_EXTENSION=/app/vencord-extension \
     PUID=1000 PGID=1000
 
 WORKDIR /app
@@ -59,6 +72,7 @@ COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/drizzle ./drizzle
 COPY --from=build /app/login-extension ./login-extension
+COPY --from=vencord /vencord-extension ./vencord-extension
 COPY docker/root/ /
 VOLUME /data
 EXPOSE 3000

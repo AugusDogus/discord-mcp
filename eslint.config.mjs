@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Built inside Vencord's source tree with its own aliases (vencord/build.ts).
+    "vencord/plugin/**",
   ]),
 ]);
 
