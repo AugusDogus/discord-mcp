@@ -333,7 +333,12 @@ test("Web Presence setters default to a dry run over HTTP: confirm is optional a
   expect(tools.find((tool) => tool.name === "discord_set_user_web_presence_setting")?.inputSchema.required).toEqual(["showMessageContent"]);
   const content = { enabled: true, channels: [{ channel_id: "10", eligible: true, included: true }] };
   const settings = PreloadedUserSettings.toBase64(PreloadedUserSettings.create({ versions: { dataVersion: 1 } }));
-  const h = serviceHarness([{ channel_summaries: content, channel_messages: content }, [{ id: "10", type: 0, name: "general" }], { settings }]);
+  const h = serviceHarness([
+    [{ id: "123", name: "Test", permissions: "32", features: ["DISCOVERABLE"] }],
+    { channel_summaries: content, channel_messages: content },
+    [{ id: "10", type: 0, name: "general" }],
+    { settings },
+  ]);
   const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service) };
   for (const [name, args] of [
     ["discord_set_guild_web_presence", requests.discord_set_guild_web_presence],
@@ -343,12 +348,12 @@ test("Web Presence setters default to a dry run over HTTP: confirm is optional a
     expect(called.isError).toBeUndefined();
     expect(JSON.parse(called.content[0]?.text ?? "")).toMatchObject({ result: "dry_run" });
   }
-  expect(h.calls.map((item) => item.method)).toEqual(["GET", "GET", "GET"]);
+  expect(h.calls.map((item) => item.method)).toEqual(["GET", "GET", "GET", "GET"]);
 });
 test("discord_list_guilds filters to administrable guilds over HTTP", async () => {
   const h = serviceHarness([[{ id: "1", name: "Admin", permissions: "8" }, { id: "2", name: "Member", permissions: "0" }]]);
   const listed = result.parse(
     await json(await rpc(["discord:read"], "tools/call", { name: "discord_list_guilds", arguments: { onlyAdministrable: true } }, { service: async () => Result.ok(h.service) })),
   ).result;
-  expect(JSON.parse(listed.content[0]?.text ?? "")).toMatchObject([{ id: "1", administrator: true, canChangeWebPresence: true }]);
+  expect(JSON.parse(listed.content[0]?.text ?? "")).toMatchObject([{ id: "1", administrator: true, discoverable: false, canChangeWebPresence: false }]);
 });

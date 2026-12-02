@@ -96,7 +96,7 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
     const guilds = await DiscordGuilds.list(rest);
     if (guilds.isErr()) return guilds;
     const summaries = guilds.value.map((guild) => DiscordGuilds.summarize(guild, record.user.id));
-    return Result.ok(options.onlyAdministrable ? summaries.filter((guild) => guild.canChangeWebPresence) : summaries);
+    return Result.ok(options.onlyAdministrable ? summaries.filter((guild) => guild.administrator) : summaries);
   };
   const interactions = DiscordInteractions.create(
     rest,
@@ -380,9 +380,14 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
       if (denied) return denied;
       return applications.authorize(request, mfa);
     },
-    getGuildWebPresence: (guildId: string) => DiscordGuildWebPresence.get(rest, guildId),
+    getGuildWebPresence: async (guildId: string) => {
+      const target = await DiscordGuilds.webPresenceTarget(rest, guildId, record.user.id, "read guild Web Presence");
+      return target.isErr() ? target : DiscordGuildWebPresence.get(rest, guildId);
+    },
     /** Without confirm, reads the settings and describes the change; only confirm sends the PATCH. */
     setGuildWebPresence: async (guildId: string, change: WebPresenceChange, confirm: boolean) => {
+      const target = await DiscordGuilds.webPresenceTarget(rest, guildId, record.user.id, "update guild Web Presence");
+      if (target.isErr()) return target;
       const current = await DiscordGuildWebPresence.read(rest, guildId);
       if (current.isErr()) return current;
       const { content, names } = current.value;

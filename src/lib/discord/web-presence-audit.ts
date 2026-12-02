@@ -38,8 +38,9 @@ const enabled = (state: AuditedWebPresence, feature: "channelSummaries" | "chann
 };
 
 /**
- * Read-only: lists guilds, reads the member setting, and reads admin settings
- * only for Discoverable guilds the account can administer, one request each.
+ * Read-only: lists guilds, reads the member setting, and reads Web Presence
+ * settings only where the Discord client would (Discoverable, Manage Server),
+ * one request each.
  * Per-guild failures are reported in place so one guild cannot hide the rest.
  */
 const run = async (rest: DiscordRest, userId: string) => {
@@ -78,7 +79,7 @@ const run = async (rest: DiscordRest, userId: string) => {
     summary: {
       guildCount: audited.length,
       discoverableCount: audited.filter((guild) => guild.discoverable).length,
-      administrableDiscoverableCount: audited.filter((guild) => guild.discoverable && guild.canChangeWebPresence).length,
+      webPresenceManageableCount: audited.filter((guild) => guild.canChangeWebPresence).length,
       channelMessagesOn: on("channelMessages"),
       channelSummariesOn: on("channelSummaries"),
     },
