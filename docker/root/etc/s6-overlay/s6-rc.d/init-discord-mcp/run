@@ -19,6 +19,11 @@ chown -R abc:abc /data
 # RAM only, including the private extension config. Clear leftovers on boot.
 rm -rf /dev/shm/discord-mcp-browser
 install -d -m 700 -o abc -g abc /dev/shm/discord-mcp-browser
+# Client browser profiles (DISCORD_MCP_CLIENT=vencord) hold tokens; RAM only, gone on restart.
+rm -rf /dev/shm/discord-mcp-client
+install -d -m 700 -o abc -g abc /dev/shm/discord-mcp-client
+# Xvfb, one private display per client browser, expects a root-owned socket directory.
+install -d -m 1777 -o root -g root /tmp/.X11-unix
 
 # The stream's WebSocket accepts only this app's public origin.
 if [ -n "${DISCORD_MCP_URL:-}" ]; then

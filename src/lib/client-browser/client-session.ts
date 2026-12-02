@@ -6,8 +6,9 @@ import { ClientBrowserError, type ClientBrowser, type ClientLauncher } from "./l
 /**
  * Runs the Discord web client (with Vencord and the discord-mcp bridge plugin)
  * on demand, one browser per Discord account. The first call starts it, logs
- * in from the stored token and waits for the client's READY; later calls reuse
- * it; it closes after `idleMs` without calls, ending that Discord session.
+ * in from the stored token and waits for the client's READY, connected
+ * invisible; later calls reuse it; it closes after an idle time drawn from
+ * `idleMs` for each session, ending that Discord session.
  */
 export type ClientAccount = {
   /** Unique per stored Discord account; one browser runs per key. */
@@ -17,8 +18,9 @@ export type ClientAccount = {
   readonly userId: string;
 };
 export type ClientSessionDeps = {
-  readonly launch: ClientLauncher;
-  readonly idleMs: number;
+  readonly launcher: ClientLauncher;
+  /** How long a client stays open after its last call; drawn again for each session so sessions don't all end alike. */
+  readonly idleMs: () => number;
   readonly readyTimeoutMs: number;
   readonly pollMs: number;
   readonly now: () => number;
@@ -30,17 +32,28 @@ export type ClientSessionDeps = {
 const DISCORD_APP = "https://discord.com/app";
 const BRIDGE = 'globalThis[Symbol.for("discord-mcp.client")]';
 const answerSchema = z.union([z.object({ ok: z.literal(true), value: z.unknown() }), z.object({ ok: z.literal(false), error: z.string() })]);
+/**
+ * Discord's fast-connect script identifies to the gateway before the client
+ * (and Vencord's patches) load, without a presence, so the session would start
+ * with the saved status. Blocked, the client identifies itself as it does on
+ * every reconnect, carrying the invisible status the bridge plugin sets.
+ */
+const FAST_CONNECT = "*/assets/fast-connect.*";
+const readySchema = z.object({ userId: z.string().nullable(), invisible: z.boolean() });
 const evaluateSchema = z.object({ result: z.object({ value: z.unknown().optional() }), exceptionDetails: z.unknown().optional() });
 
 /**
- * Sets the token in an isolated world before Discord's own scripts run, so the
- * client starts logged in. Isolated worlds share the origin's local storage but
- * not Discord's globals. Removed once the client is ready.
+ * Sets the stored token in an isolated world before Discord's own scripts run,
+ * unless the kept profile already holds it, so the client starts logged in.
+ * Isolated worlds share the origin's local storage but not Discord's globals.
+ * Removed once the client is ready.
  */
-const bootScript = (token: string, origin: string) =>
-  `if (location.origin === ${JSON.stringify(origin)} && localStorage.getItem("token") === null) localStorage.setItem("token", ${JSON.stringify(JSON.stringify(token))});`;
+const bootScript = (token: string, origin: string) => {
+  const stored = JSON.stringify(JSON.stringify(token));
+  return `if (location.origin === ${JSON.stringify(origin)} && localStorage.getItem("token") !== ${stored}) localStorage.setItem("token", ${stored});`;
+};
 
-type Session = { readonly browser: ClientBrowser; readonly sessionId: string; timer: ReturnType<typeof setTimeout> | null };
+type Session = { readonly browser: ClientBrowser; readonly sessionId: string; readonly idleMs: number; timer: ReturnType<typeof setTimeout> | null };
 
 const bridgeError = (message: string) => new ClientBrowserError({ reason: "bridge", message });
 const fromCdp = (reason: ClientBrowserError["reason"], context: string) => (error: CdpError) =>
@@ -82,7 +95,7 @@ const create = (deps: ClientSessionDeps) => {
   };
 
   const start = async (account: ClientAccount): Promise<Result<Session, ClientBrowserError>> => {
-    const launched = await deps.launch();
+    const launched = await deps.launcher.launch(account.key);
     if (launched.isErr()) return launched;
     const browser = launched.value;
     const fail = async (error: ClientBrowserError) => {
@@ -102,6 +115,12 @@ const create = (deps: ClientSessionDeps) => {
     const attachment = z.object({ sessionId: z.string() }).safeParse(attached.value);
     if (!attachment.success) return fail(bridgeError("The browser did not attach to the Discord client page."));
     const sessionId = attachment.data.sessionId;
+    browser.cdp.on("Fetch.requestPaused", (params, from) => {
+      if (from === sessionId && typeof params.requestId === "string")
+        void browser.cdp.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" }, sessionId);
+    });
+    const blocked = await step("Fetch.enable", { patterns: [{ urlPattern: FAST_CONNECT, requestStage: "Request" }] }, sessionId);
+    if (blocked.isErr()) return fail(blocked.error);
 
     // Headless Chromium names itself HeadlessChrome in its user agent; present as the Chrome it is.
     const version = await step("Browser.getVersion", {});
@@ -124,13 +143,21 @@ const create = (deps: ClientSessionDeps) => {
     for (;;) {
       const ready = await evaluate({ browser, sessionId }, "ready");
       if (ready.isOk() && ready.value !== null) {
-        const state = z.object({ userId: z.string().nullable() }).safeParse(ready.value.value);
+        const state = readySchema.safeParse(ready.value.value);
         if (state.success && state.data.userId !== null) {
           if (state.data.userId !== account.userId)
             return fail(
               new ClientBrowserError({
                 reason: "account",
                 message: "The Discord client logged in as a different account than this connection's. It was closed and nothing was sent.",
+              }),
+            );
+          if (!state.data.invisible)
+            return fail(
+              new ClientBrowserError({
+                reason: "presence",
+                message:
+                  "The Discord client connected but could not be kept invisible, so it was closed at once and this tool sent nothing. The account may have shown its saved status briefly. Discord probably changed its client: update the pinned Vencord commit and the discord-mcp bridge patches, or unset DISCORD_MCP_CLIENT.",
               }),
             );
           break;
@@ -148,7 +175,7 @@ const create = (deps: ClientSessionDeps) => {
     }
     const removed = await step("Page.removeScriptToEvaluateOnNewDocument", { identifier: identifier.data.identifier }, sessionId);
     if (removed.isErr()) return fail(removed.error);
-    return Result.ok({ browser, sessionId, timer: null });
+    return Result.ok({ browser, sessionId, idleMs: deps.idleMs(), timer: null });
   };
 
   /** Runs one bridge tool for the account, starting its client if needed, and restarts the idle timer. */
@@ -168,13 +195,21 @@ const create = (deps: ClientSessionDeps) => {
       if (session.timer !== null) clearTimeout(session.timer);
       const answer = await evaluate(session, tool);
       const current = session;
-      current.timer = setTimeout(() => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))), deps.idleMs);
+      current.timer = setTimeout(() => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))), current.idleMs);
       current.timer.unref?.();
       if (answer.isErr()) return answer;
       return answer.value === null ? Result.err(bridgeError(`The discord-mcp bridge is not loaded in the Discord client, so "${tool}" did not run.`)) : Result.ok(answer.value.value);
     });
 
-  return { call, close: (key: string) => serial(key, () => close(key)), open: (key: string) => sessions.has(key) } as const;
+  /** Closes the account's client and deletes its profile, for logout and rejected logins. */
+  const forget = (key: string) =>
+    serial(key, async () => {
+      const closed = await close(key);
+      const forgotten = await deps.launcher.forget(key);
+      return closed.isErr() ? closed : forgotten;
+    });
+
+  return { call, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
 };
 
 export type ClientSession = ReturnType<typeof create>;

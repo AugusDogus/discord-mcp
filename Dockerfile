@@ -29,7 +29,7 @@ RUN bun vencord/build.ts /vencord-extension --typecheck
 # relies on. Test a newer release before moving the pin.
 FROM ghcr.io/linuxserver/baseimage-selkies:debiantrixie-7f8aa92e-ls154@sha256:fd79232cd3b1ce0810ab84494fc0cc79e297981fd42101d74aab673f969574cb
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium \
+ && apt-get install -y --no-install-recommends chromium xvfb \
  && apt-get autoclean \
  && rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
