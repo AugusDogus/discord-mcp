@@ -39,8 +39,6 @@ export type GuildAccess = {
   readonly owner: boolean;
   readonly administrator: boolean;
   readonly manageGuild: boolean;
-  /** Discord lets only the owner and Administrator members change Web Presence. */
-  readonly canChangeWebPresence: boolean;
 };
 const access = (guild: DiscordGuild, userId: string): GuildAccess => {
   const bits = guild.permissions === undefined ? 0n : BigInt(guild.permissions);
@@ -51,7 +49,6 @@ const access = (guild: DiscordGuild, userId: string): GuildAccess => {
     owner,
     administrator,
     manageGuild: administrator || (bits & MANAGE_GUILD) !== 0n,
-    canChangeWebPresence: administrator,
   };
 };
 
@@ -71,16 +68,43 @@ const webFeatures = (features: readonly string[]) =>
 const summarize = (guild: DiscordGuild, userId: string) => {
   const features = guild.features ?? [];
   const web = webFeatures(features);
+  const standing = access(guild, userId);
   return {
     id: guild.id,
     name: guild.name,
     icon: guild.icon ?? null,
     features,
-    ...access(guild, userId),
+    ...standing,
     discoverable: web !== null,
+    /**
+     * The Discord client shows the Web Presence settings (inside Server Settings'
+     * Discovery landing page) only to members with Manage Server in a
+     * Discoverable guild, and fetches them only then.
+     */
+    canChangeWebPresence: web !== null && standing.manageGuild,
     webPresence: web,
   };
 };
 export type GuildSummary = ReturnType<typeof summarize>;
 
-export const DiscordGuilds = { list, access, webFeatures, summarize } as const;
+/**
+ * Looks the guild up in the account's own guild list and refuses, without any
+ * further request, when the client would not show its Web Presence settings:
+ * the account is not in it, it is not Discoverable, or it lacks Manage Server.
+ */
+const webPresenceTarget = async (rest: DiscordRest, guildId: string, userId: string, operation: string) => {
+  const guilds = await list(rest);
+  if (guilds.isErr()) return guilds;
+  const found = guilds.value.find((guild) => guild.id === guildId);
+  const refuse = (reason: string) =>
+    Result.err(DiscordRest.error(operation, null, `${reason} Discord's client would not show its Web Presence settings, so no Web Presence request was sent. Nothing was changed.`));
+  if (found === undefined) return refuse(`This account is not a member of guild ${guildId}; check the ID with discord_list_guilds.`);
+  const guild = summarize(found, userId);
+  if (!guild.discoverable)
+    return refuse(`Guild ${guild.name} (${guildId}) is not Discoverable, so Channel Summaries and Channel Messages on the web do not apply to it.`);
+  if (!guild.canChangeWebPresence)
+    return refuse(`This account lacks the Manage Server permission in ${guild.name} (${guildId}).`);
+  return Result.ok(guild);
+};
+
+export const DiscordGuilds = { list, access, webFeatures, summarize, webPresenceTarget } as const;

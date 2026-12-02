@@ -67,13 +67,13 @@ const explain = (guildId: string, error: DiscordApiError, changed: boolean): Dis
     return DiscordRest.error(
       error.operation,
       403,
-      `Discord refused access to the Web Presence settings of guild ${guildId} (HTTP 403). Only the server owner and members with Administrator can view or change them; discord_list_guilds reports canChangeWebPresence for each guild. ${state}`,
+      `Discord refused access to the Web Presence settings of guild ${guildId} (HTTP 403). The account has Manage Server, which is all the Discord client checks before showing these settings, but Discord's help says only the owner and Administrator members can change them, and the server enforces its own rule. ${state}`,
     );
   if (error.status === 404)
     return DiscordRest.error(
       error.operation,
       404,
-      `Discord has no Web Presence settings for guild ${guildId} (HTTP 404). The guild may not exist for this account, may not be Discoverable, or may not have the Web Presence settings rolled out yet. ${state}`,
+      `Discord has no Web Presence settings for guild ${guildId} (HTTP 404). The guild is Discoverable and the account has Manage Server, so Discord has most likely not rolled the Web Presence settings out to this guild yet. ${state}`,
     );
   return error;
 };
