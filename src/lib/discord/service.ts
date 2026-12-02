@@ -4,11 +4,14 @@ import type { DiscordCredentials } from "./account-store";
 import { DiscordApiSchema as Api } from "./api-schema";
 import type { DiscordAttachment } from "./attachment";
 import { DiscordGuildLayout, type GuildFolderInput } from "./guild-layout";
+import { DiscordGuildWebPresence, type WebPresenceChange } from "./guild-web-presence";
 import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
 import { DiscordPoll, type PollInput } from "./poll";
 import type { DiscordPresence } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
+import { DiscordUserWebPresence } from "./user-web-presence";
+import { DiscordWebPresenceAudit } from "./web-presence-audit";
 
 export type MessageSearch = {
   content?: string;
@@ -82,7 +85,12 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
       if (page.value.users.length < 100) return Result.ok(voters);
     }
   };
-  const listGuilds = () => DiscordGuilds.list(rest);
+  const listGuilds = async (options: { onlyAdministrable?: boolean } = {}) => {
+    const guilds = await DiscordGuilds.list(rest);
+    if (guilds.isErr()) return guilds;
+    const summaries = guilds.value.map((guild) => DiscordGuilds.summarize(guild, record.user.id));
+    return Result.ok(options.onlyAdministrable ? summaries.filter((guild) => guild.canChangeWebPresence) : summaries);
+  };
   const interactions = DiscordInteractions.create(
     rest,
     sessions,
@@ -331,6 +339,49 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
         ),
       );
     },
+    getGuildWebPresence: (guildId: string) => DiscordGuildWebPresence.get(rest, guildId),
+    /** Without confirm, reads the settings and describes the change; only confirm sends the PATCH. */
+    setGuildWebPresence: async (guildId: string, change: WebPresenceChange, confirm: boolean) => {
+      const current = await DiscordGuildWebPresence.read(rest, guildId);
+      if (current.isErr()) return current;
+      const { content, names } = current.value;
+      const planned = DiscordGuildWebPresence.plan(guildId, content, names, change);
+      if (planned.isErr()) return planned;
+      const { patch, changes } = planned.value;
+      if (changes.length === 0)
+        return Result.ok({
+          result: "unchanged" as const,
+          message: "The settings already match the request. Nothing was changed.",
+          settings: DiscordGuildWebPresence.serialize(guildId, content, names),
+        });
+      if (!confirm)
+        return Result.ok({
+          result: "dry_run" as const,
+          message: "Dry run: nothing was changed. Call again with the same arguments and confirm: true to apply these changes.",
+          changes,
+        });
+      const applied = await write(() => DiscordGuildWebPresence.apply(rest, guildId, patch, names));
+      return applied.isErr() ? applied : Result.ok({ result: "applied" as const, changes, settings: applied.value });
+    },
+    getUserWebPresenceSetting: () => DiscordUserWebPresence.get(rest),
+    /** Without confirm, reads the setting and describes the change; only confirm sends the PATCH. */
+    setUserWebPresenceSetting: async (showMessageContent: boolean, confirm: boolean) => {
+      const current = await DiscordUserWebPresence.read(rest);
+      if (current.isErr()) return current;
+      const before = DiscordUserWebPresence.serialize(current.value.optedOut);
+      if (before.showMessageContent === showMessageContent)
+        return Result.ok({ result: "unchanged" as const, message: "The setting already has this value. Nothing was changed.", setting: before });
+      const change = { from: before.showMessageContent, to: showMessageContent };
+      if (!confirm)
+        return Result.ok({
+          result: "dry_run" as const,
+          message: "Dry run: nothing was changed. Call again with confirm: true to save this setting.",
+          change,
+        });
+      const saved = await write(() => DiscordUserWebPresence.write(rest, showMessageContent, current.value.dataVersion));
+      return saved.isErr() ? saved : Result.ok({ result: "applied" as const, change, setting: saved.value });
+    },
+    auditWebPresence: () => DiscordWebPresenceAudit.run(rest, record.user.id),
     getGuildLayout: () => DiscordGuildLayout.get(rest),
     replaceGuildLayout: (folders: GuildFolderInput[], confirm: boolean) => {
       const denied = confirmed(confirm, "replace guild layout");
