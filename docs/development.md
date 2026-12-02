@@ -50,6 +50,7 @@ TypeScript is strict. Keep expected failures as `better-result` values, validate
 | `src/app/dashboard/` | QR login, Add account, Accounts and Agents UI |
 | `docker/`, `Dockerfile`, `unraid/` | Standalone packaging |
 | `scripts/demo/` | README demo recorder (`bun run demo:record`) |
+| `src/lib/client-browser/`, `vencord/` | Opt-in Discord web client run on demand with Vencord and the bridge plugin (proof of concept) |
 
 The tool definitions were ported from [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp). Its always-connected selfbot client and local-file upload code are omitted; attachments arrive as uploads or inline base64 instead (see [Agents](agents.md)). `discord.js-selfbot-v13` is no longer a dependency. `discord-protos` encodes only guild-folder updates and the Discoverable message setting; gateway sessions use Bun's built-in WebSocket client.
 
@@ -66,6 +67,21 @@ Token capture uses the content script's isolated-world `globalThis.localStorage.
 The service worker accepts only top-frame messages from this extension on Discord's login/channels pages, validates them again, and POSTs reports to Next's loopback endpoint with `x-login-secret`. It submits a token once; the server independently consumes that browser's authorization before verification. Do not add credential-bearing logs, page-world token bridges or captcha automation.
 
 Tests cover report validation, secret rejection and consumption, browser ownership, cancellation during verification, idle timeout, 401 verification, REST verification followed by real database sealing, extension parsing, and process/profile cleanup using a harmless local process. They do not open Chromium or call Discord.
+
+## Client browser (proof of concept)
+
+With `DISCORD_MCP_CLIENT=vencord`, tools that support it read the Discord web client's own state instead of calling REST, so requests, permission checks and rollouts are the client's. So far only `discord_list_guilds` does; it gets each guild's permissions from the client's `PermissionStore`. Without the variable nothing changes and no client browser starts.
+
+- `vencord/build.ts` builds Vencord's Chromium extension from a pinned commit (`VENCORD_COMMIT`) with `vencord/plugin` added as a required user plugin, and `--typecheck` runs Vencord's `tsc` over it. Run it with `bun vencord/build.ts .vencord-extension`; it needs git and Node 22 with npx. The Docker image builds it in its own stage into `/app/vencord-extension`. Vencord is GPL-3.0, which can be combined with this AGPL-3.0 project. Bump the pin to take Vencord's fixes after Discord updates.
+- The plugin exposes one function on a symbol-keyed global that answers from the client's stores. It never reads or returns the token.
+- `src/lib/client-browser/` starts one Chromium per Discord account on the first call (`launcher.ts`), headless by default (`DISCORD_MCP_CLIENT_HEADLESS=false` uses the Wayland desktop instead, which the login stream would also show). The server controls it only through `--remote-debugging-pipe` (`cdp.ts`), so no port is opened and no HTTP bridge exists. `client-session.ts` sets the stored token from an isolated world before Discord's scripts run, opens `https://discord.com/app`, waits up to 60 seconds for the client to be logged in, refuses a client logged in as another user, removes the login script, and closes the browser and its RAM profile after two idle minutes. Logout and a rejected login close it at once.
+
+Not yet verified or decided:
+
+- No real Discord client has been run with it: development must not use a live account. Whether Discord accepts this headless client (user agent and client hints, the HeadlessChrome name is replaced only in the user agent), how long it takes to become ready, and its memory per account are unknown.
+- The client connects with the account's saved status, so the account can appear online while it runs. Announcing `invisible` would need a small Vencord patch; not done.
+- Vencord's required NoTrack plugin blocks Discord's analytics and metrics and hides the client-mod check; Vencord also removes discord.com's content security policy in that browser.
+- `scripts/client-browser/smoke.ts` checks the launcher, pipe, login script and bridge against a real Chrome on a local fake page, without Discord. It passed with Google Chrome 158 on macOS, which ignores `--load-extension`, so loading Vencord itself was not exercised. A Chrome for Testing build on the same Mac hung before answering on the pipe. The Docker image with Debian's Chromium has not been built here (no Docker daemon).
 
 ## Verification limits and deployment checks
 
