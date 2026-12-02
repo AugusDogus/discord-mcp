@@ -46,7 +46,7 @@ test("list guilds decodes permissions, ownership, discoverability and guild-leve
   }))).toEqual([
     { id: "1", permissions: "2251799813685247", owner: true, administrator: true, manageGuild: true, canChangeWebPresence: true, discoverable: true, webPresence: { channelSummariesEnabled: true, channelMessagesEnabled: true } },
     { id: "2", permissions: "8", owner: false, administrator: true, manageGuild: true, canChangeWebPresence: true, discoverable: true, webPresence: { channelSummariesEnabled: true, channelMessagesEnabled: false } },
-    { id: "3", permissions: "32", owner: false, administrator: false, manageGuild: true, canChangeWebPresence: false, discoverable: true, webPresence: { channelSummariesEnabled: false, channelMessagesEnabled: true } },
+    { id: "3", permissions: "32", owner: false, administrator: false, manageGuild: true, canChangeWebPresence: true, discoverable: true, webPresence: { channelSummariesEnabled: false, channelMessagesEnabled: true } },
     { id: "4", permissions: "1024", owner: false, administrator: false, manageGuild: false, canChangeWebPresence: false, discoverable: false, webPresence: null },
   ]);
   const administrable = (await h.service.listGuilds({ onlyAdministrable: true })).unwrap();
@@ -59,7 +59,7 @@ test("an owner_id match counts as ownership when Discord omits owner, and a miss
   expect(bare).toMatchObject({ owner: false, administrator: false, manageGuild: false, permissions: null });
 });
 test("reading guild Web Presence uses discoverable-content and names each feature's channels", async () => {
-  const h = serviceHarness([content, channels]);
+  const h = serviceHarness([guilds, content, channels]);
   expect((await h.service.getGuildWebPresence("1")).unwrap()).toEqual({
     guildId: "1",
     channelSummaries: {
@@ -76,19 +76,20 @@ test("reading guild Web Presence uses discoverable-content and names each featur
     },
   });
   expect(h.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+    "GET /users/@me/guilds?limit=200",
     "GET /guilds/1/discoverable-content",
     "GET /guilds/1/channels",
   ]);
 });
 test("a 403 on Web Presence explains who can read it and that nothing changed", async () => {
-  const h = serviceHarness([forbidden()]);
+  const h = serviceHarness([guilds, forbidden()]);
   const result = await h.service.getGuildWebPresence("3");
-  expect(result.isErr() && result.error.message).toContain("Only the server owner and members with Administrator");
+  expect(result.isErr() && result.error.message).toContain("only the owner and Administrator members can change them");
   expect(result.isErr() && result.error.message).toContain("Nothing was changed.");
   expect(result.isErr() && result.error.status).toBe(403);
 });
 test("setting guild Web Presence without confirm reads only and describes the minimal change", async () => {
-  const h = serviceHarness([content, channels]);
+  const h = serviceHarness([guilds, content, channels]);
   const change = { channelMessages: { enabled: false, excludeChannelIds: ["11"] }, channelSummaries: { includeChannelIds: ["10"] } };
   expect((await h.service.setGuildWebPresence("1", change, false)).unwrap()).toEqual({
     result: "dry_run",
@@ -112,7 +113,7 @@ test("confirmed guild Web Presence changes PATCH only what differs, as the clien
     channel_messages: { ...content.channel_messages, enabled: false },
     channel_summaries: { ...content.channel_summaries, channels: content.channel_summaries.channels.map((channel) => ({ ...channel, included: channel.eligible })) },
   };
-  const h = serviceHarness([content, channels, updated]);
+  const h = serviceHarness([guilds, content, channels, updated]);
   const result = (
     await h.service.setGuildWebPresence(
       "1",
@@ -120,7 +121,7 @@ test("confirmed guild Web Presence changes PATCH only what differs, as the clien
       true,
     )
   ).unwrap();
-  expect(h.calls[2]).toEqual({
+  expect(h.calls[3]).toEqual({
     path: "/guilds/1/discoverable-content",
     method: "PATCH",
     body: {
@@ -134,10 +135,10 @@ test("confirmed guild Web Presence changes PATCH only what differs, as the clien
   });
 });
 test("a request that matches the current settings sends no PATCH, even with confirm", async () => {
-  const h = serviceHarness([content, channels]);
+  const h = serviceHarness([guilds, content, channels]);
   const result = await h.service.setGuildWebPresence("1", { channelMessages: { enabled: true, includeChannelIds: ["10"] } }, true);
   expect(result.unwrap()).toMatchObject({ result: "unchanged" });
-  expect(h.calls.map((call) => call.method)).toEqual(["GET", "GET"]);
+  expect(h.calls.map((call) => call.method)).toEqual(["GET", "GET", "GET"]);
 });
 test("unknown, ineligible or contradictory channels are refused before any write", async () => {
   for (const [change, message] of [
@@ -145,14 +146,14 @@ test("unknown, ineligible or contradictory channels are refused before any write
     [{ channelSummaries: { includeChannelIds: ["12"] } }, "not eligible for Channel Summaries on the web"],
     [{ channelMessages: { includeChannelIds: ["10"], excludeChannelIds: ["10"] } }, "both includeChannelIds and excludeChannelIds"],
   ] as const) {
-    const h = serviceHarness([content, channels]);
+    const h = serviceHarness([guilds, content, channels]);
     const result = await h.service.setGuildWebPresence("1", change, true);
     expect(result.isErr() && result.error.message).toContain(message);
-    expect(h.calls.map((call) => call.method)).toEqual(["GET", "GET"]);
+    expect(h.calls.map((call) => call.method)).toEqual(["GET", "GET", "GET"]);
   }
 });
 test("a refused Web Presence PATCH says a write may have reached Discord", async () => {
-  const h = serviceHarness([content, channels, forbidden()]);
+  const h = serviceHarness([guilds, content, channels, forbidden()]);
   const result = await h.service.setGuildWebPresence("1", { channelMessages: { enabled: false } }, true);
   expect(result.isErr() && result.error.message).toContain("A write may have reached Discord");
 });
@@ -192,14 +193,15 @@ test("a matching member setting is not rewritten, and a concurrent change is rep
   const result = await raced.service.setUserWebPresenceSetting(true, true);
   expect(result.isErr() && result.error.message).toContain("changed in another client");
 });
-test("the audit reads settings only for Discoverable guilds the account administers and keeps per-guild failures", async () => {
-  const h = serviceHarness([guilds, settings({ swpMessagePromotionOptedOut: { value: true } }), content, forbidden()]);
+test("the audit reads settings only where the client would show them and keeps per-guild failures", async () => {
+  const h = serviceHarness([guilds, settings({ swpMessagePromotionOptedOut: { value: true } }), content, forbidden(), new Response(null, { status: 404 })]);
   const audit = (await h.service.auditWebPresence()).unwrap();
   expect(h.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
     "GET /users/@me/guilds?limit=200",
     "GET /users/@me/settings-proto/1",
     "GET /guilds/1/discoverable-content",
     "GET /guilds/2/discoverable-content",
+    "GET /guilds/3/discoverable-content",
   ]);
   expect(audit.memberSetting).toMatchObject({ source: "explicit", showMessageContent: false });
   expect(audit.guilds.map((guild) => guild.webPresence)).toEqual([
@@ -214,16 +216,21 @@ test("the audit reads settings only for Discoverable guilds the account administ
       channelSummariesEnabled: true,
       channelMessagesEnabled: false,
     },
-    { source: "guild_features", channelSummariesEnabled: false, channelMessagesEnabled: true },
+    {
+      source: "settings_unreadable",
+      error: expect.stringContaining("not rolled the Web Presence settings out"),
+      channelSummariesEnabled: false,
+      channelMessagesEnabled: true,
+    },
     { source: "not_discoverable" },
   ]);
   expect(audit.summary).toEqual({
     guildCount: 4,
     discoverableCount: 3,
-    administrableDiscoverableCount: 2,
+    webPresenceManageableCount: 3,
     channelMessagesOn: [
       { id: "1", name: "Owned", canChangeWebPresence: true },
-      { id: "3", name: "Manager", canChangeWebPresence: false },
+      { id: "3", name: "Manager", canChangeWebPresence: true },
     ],
     channelSummariesOn: [
       { id: "1", name: "Owned", canChangeWebPresence: true },
@@ -231,4 +238,23 @@ test("the audit reads settings only for Discoverable guilds the account administ
     ],
   });
   expect(h.statuses).toEqual([]);
+});
+test("Web Presence tools send no Web Presence request where the client would not show the settings", async () => {
+  const member = [{ id: "7", name: "Member", permissions: "1024", features: ["DISCOVERABLE"] }];
+  for (const [list, guildId, reason] of [
+    [guilds, "99", "not a member of guild 99"],
+    [guilds, "4", "is not Discoverable"],
+    [member, "7", "lacks the Manage Server permission"],
+  ] as const) {
+    for (const call of [
+      (h: ReturnType<typeof serviceHarness>) => h.service.getGuildWebPresence(guildId),
+      (h: ReturnType<typeof serviceHarness>) => h.service.setGuildWebPresence(guildId, { channelMessages: { enabled: false } }, true),
+    ]) {
+      const h = serviceHarness([list]);
+      const result = await call(h);
+      expect(result.isErr() && result.error.message).toContain(reason);
+      expect(result.isErr() && result.error.message).toContain("no Web Presence request was sent");
+      expect(h.calls.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /users/@me/guilds?limit=200"]);
+    }
+  }
 });

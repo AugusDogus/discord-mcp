@@ -12,7 +12,7 @@ export function registerGuildsTools(server: McpServer, ctx: DiscordMcpContext): 
       scopeChallenge: ToolScope.challenge(ToolScope.read),
       title: "List Discord guilds",
       description:
-        "List every guild available to the logged-in account, with the account's permission bitfield, effective owner, administrator and manageGuild flags, canChangeWebPresence (owner or Administrator), discoverable, and the guild-level Web Presence state from its features.",
+        "List every guild available to the logged-in account, with the account's permission bitfield, effective owner, administrator and manageGuild flags, discoverable, canChangeWebPresence (Discoverable and Manage Server: when the Discord client shows Web Presence settings), and the guild-level Web Presence state from its features.",
       inputSchema: z.object({
         onlyAdministrable: z
           .boolean()

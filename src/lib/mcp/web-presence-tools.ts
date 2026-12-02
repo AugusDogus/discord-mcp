@@ -33,7 +33,7 @@ export function registerWebPresenceTools(server: McpServer, ctx: DiscordMcpConte
       scopeChallenge: ToolScope.challenge(ToolScope.read),
       title: "Get guild Web Presence",
       description:
-        "Read a Discoverable guild's Web Presence settings (Server Settings > Community > Web Presence): whether Channel Summaries and Channel Messages on the web are enabled, and each feature's included, excluded and ineligible channels with names. Discord shows these only to the owner and Administrator members.",
+        "Read a Discoverable guild's Web Presence settings (Server Settings > Community > Web Presence): whether Channel Summaries and Channel Messages on the web are enabled, and each feature's included, excluded and ineligible channels with names. It first checks the account's guild list and sends no Web Presence request unless the guild is Discoverable and the account has Manage Server, as the Discord client does.",
       inputSchema: z.object({ guildId: snowflake }),
       annotations: readAnnotations,
     },
@@ -45,7 +45,7 @@ export function registerWebPresenceTools(server: McpServer, ctx: DiscordMcpConte
     {
       scopeChallenge: ToolScope.challenge(ToolScope.write),
       title: "Set guild Web Presence",
-      description: `Change a Discoverable guild's Web Presence: turn Channel Summaries or Channel Messages on the web on or off, and include or exclude eligible channels. Only the owner and Administrator members can. Enabling either feature can make server content public on Server Web Pages and in search engines. ${dryRun}`,
+      description: `Change a Discoverable guild's Web Presence: turn Channel Summaries or Channel Messages on the web on or off, and include or exclude eligible channels. The same membership, Discoverable and Manage Server check runs first; Discord's help says only the owner and Administrator members can change these. Enabling either feature can make server content public on Server Web Pages and in search engines. ${dryRun}`,
       inputSchema: z.object({
         guildId: snowflake,
         channelSummaries: featureChange("Channel Summaries on the web"),
@@ -100,7 +100,7 @@ export function registerWebPresenceTools(server: McpServer, ctx: DiscordMcpConte
       scopeChallenge: ToolScope.challenge(ToolScope.read),
       title: "Audit Web Presence",
       description:
-        "Read-only report across every guild: which are Discoverable, whether the account can change their Web Presence, and whether Channel Messages and Channel Summaries on the web are on, plus the account's own message setting. Guilds the account administers are read from their settings with channel counts; others from the guild's features.",
+        "Read-only report across every guild: which are Discoverable, whether the account can change their Web Presence, and whether Channel Messages and Channel Summaries on the web are on, plus the account's own message setting. Guilds where the Discord client would show the settings (Discoverable, Manage Server) are read from their settings with channel counts; others from the guild's features only.",
       annotations: readAnnotations,
     },
     async () => ToolRunner.run(ctx, ToolScope.read, async (discord) => await discord.auditWebPresence()),
