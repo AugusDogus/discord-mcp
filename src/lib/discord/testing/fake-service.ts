@@ -1,5 +1,5 @@
 import { Result } from "better-result";
-import { DiscordService } from "../service";
+import { DiscordService, type DiscordClient } from "../service";
 import { DiscordRest } from "../rest";
 import { DiscordPresence } from "../presence";
 import type { GatewayStatus } from "../gateway";
@@ -29,7 +29,7 @@ const multipart = async (form: FormData, headers: Headers): Promise<MultipartCal
   }
   return { contentType: headers.get("content-type"), payload: payload instanceof Blob ? JSON.parse(await payload.text()) : null, files };
 };
-export const serviceHarness = (responses: unknown[] = [], online = false) => {
+export const serviceHarness = (responses: unknown[] = [], online = false, client?: DiscordClient) => {
   const calls: { path: string; method: string; body: unknown }[] = [];
   const multiparts: MultipartCall[] = [];
   const statuses: GatewayStatus[] = [];
@@ -67,6 +67,7 @@ export const serviceHarness = (responses: unknown[] = [], online = false) => {
       record: { id: "test-account", userId: "123", user, status: "active", presenceOnWrite: online, lastVerifiedAt: null },
     },
     rejected: async () => Result.ok(null),
+    ...(client === undefined ? {} : { client }),
   });
   return { service, rest, sessions, calls, multiparts, statuses };
 };

@@ -1,4 +1,5 @@
 import { Result } from "better-result";
+import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { getDb } from "@/lib/db/client";
 import { DiscordAccountLease } from "./account-lease";
 import { DiscordAccountEndpoint } from "./account-endpoint";
@@ -40,6 +41,7 @@ const rest = (account: DiscordAccountKey, token: string) =>
     fetch: (url, init) => fetch(url, init),
     rejected: async () => {
       sessions().stop(account.accountId);
+      ClientBrowserRuntime.stop(account.accountId);
       return DiscordAccountStore.markRejected(getDb(), account);
     },
   });
@@ -89,7 +91,10 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
               db: getDb(),
               credentials: (id) => DiscordAccountStore.credentials(getDb(), id),
               rest,
-              stop: (id) => sessions().stop(id.accountId),
+              stop: (id) => {
+                sessions().stop(id.accountId);
+                ClientBrowserRuntime.stop(id.accountId);
+              },
               now: Date.now,
             },
             account,

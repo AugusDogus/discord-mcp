@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
+import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { DiscordAccountLease } from "@/lib/discord/account-lease";
 import { DiscordAccountStore, type DiscordAccountKey } from "@/lib/discord/account-store";
 import { DiscordRuntime } from "@/lib/discord/runtime";
@@ -30,6 +31,7 @@ const load = async (account: DiscordAccountKey) => {
       rest: DiscordRuntime.rest(account, credentials.value.token),
       sessions: DiscordRuntime.sessions(),
       rejected: () => DiscordAccountStore.markRejected(getDb(), account),
+      client: ClientBrowserRuntime.forAccount(account.accountId, credentials.value.token, credentials.value.record.user.id),
     }),
   );
 };

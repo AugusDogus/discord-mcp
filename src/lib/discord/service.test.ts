@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Result } from "better-result";
 import { message, serviceHarness } from "./testing/fake-service";
 
 test("reading account, guilds, channels, DMs and messages never opens a gateway", async () => {
@@ -152,4 +153,21 @@ test("guild components use the channel's guild ID when the REST message omits it
   expect(result.isOk()).toBe(true);
   expect(h.calls.at(-1)?.body).toMatchObject({ guild_id: "999", channel_id: "789" });
   h.sessions.stop("123");
+});
+test("with the web client running, guilds come from its stores and no REST request is sent", async () => {
+  const asked: string[] = [];
+  const client = {
+    call: async (tool: string) => {
+      asked.push(tool);
+      return Result.ok([{ id: "1", name: "Client", owner_id: "999", features: ["DISCOVERABLE"], permissions: "32" }]);
+    },
+  };
+  const h = serviceHarness([], false, client);
+  expect((await h.service.listGuilds()).unwrap()).toMatchObject([{ id: "1", manageGuild: true, administrator: false, canChangeWebPresence: true }]);
+  expect(asked).toEqual(["listGuilds"]);
+  expect(h.calls).toEqual([]);
+  const broken = serviceHarness([], false, { call: async () => Result.ok([{ id: 1 }]) });
+  const result = await broken.service.listGuilds();
+  expect(result.isErr() && result.error.message).toContain("unexpected shape");
+  expect(broken.calls).toEqual([]);
 });
