@@ -31,6 +31,8 @@ const multipart = async (form: FormData, headers: Headers): Promise<MultipartCal
 };
 export const serviceHarness = (responses: unknown[] = [], online = false) => {
   const calls: { path: string; method: string; body: unknown }[] = [];
+  /** Request headers, in the same order as `calls`. */
+  const headers: Headers[] = [];
   const multiparts: MultipartCall[] = [];
   const statuses: GatewayStatus[] = [];
   const sessions = DiscordPresence.create({
@@ -50,6 +52,7 @@ export const serviceHarness = (responses: unknown[] = [], online = false) => {
         method: init.method ?? "GET",
         body: typeof init.body === "string" ? JSON.parse(init.body) : null,
       });
+      headers.push(new Headers(init.headers));
       if (init.body instanceof FormData) multiparts.push(await multipart(init.body, new Headers(init.headers)));
       const response = responses.shift();
       return response instanceof Response
@@ -68,5 +71,5 @@ export const serviceHarness = (responses: unknown[] = [], online = false) => {
     },
     rejected: async () => Result.ok(null),
   });
-  return { service, rest, sessions, calls, multiparts, statuses };
+  return { service, rest, sessions, calls, headers, multiparts, statuses };
 };

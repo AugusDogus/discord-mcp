@@ -3,6 +3,8 @@ import type { DiscordMcpContext } from "./context";
 import { ToolScope } from "./scopes";
 import { ToolRunner } from "./tool-runner";
 import * as z from "zod/v4";
+import { DiscordMfa } from "@/lib/discord/mfa";
+import { DiscordPermissions } from "@/lib/discord/permissions";
 import { snowflake, confirm, readAnnotations, writeAnnotations, destructiveAnnotations } from "./tool-schema";
 
 export function registerGuildsTools(server: McpServer, ctx: DiscordMcpContext): void {
@@ -92,5 +94,45 @@ export function registerGuildsTools(server: McpServer, ctx: DiscordMcpContext): 
     },
     async ({ folders, confirm: confirmed }) =>
       ToolRunner.run(ctx, ToolScope.write, async (discord) => await discord.replaceGuildLayout(folders, confirmed)),
+  );
+  server.registerTool(
+    "discord_list_guild_roles",
+    {
+      scopeChallenge: ToolScope.challenge(ToolScope.read),
+      title: "List guild roles",
+      description:
+        "List a server's roles from highest to lowest, each with its permissions by name. A bot's own role (created when it was added) has botId set.",
+      inputSchema: z.object({ guildId: snowflake }),
+      annotations: readAnnotations,
+    },
+    async ({ guildId }) => ToolRunner.run(ctx, ToolScope.read, async (discord) => await discord.listGuildRoles(guildId)),
+  );
+  server.registerTool(
+    "discord_update_guild_role",
+    {
+      scopeChallenge: ToolScope.challenge(ToolScope.write),
+      title: "Update guild role",
+      description:
+        'Edit a server role, including a bot\'s own role, as Server Settings > Roles does. Permissions change by name: grant adds, revoke removes, all others stay as they are (e.g. revoke: ["ADMINISTRATOR"]). Needs Manage Roles on a role below your highest one, or server ownership. Returns the role before and after. Servers requiring two-factor for moderation may ask for verification: retry with mfa.',
+      inputSchema: z.object({
+        guildId: snowflake,
+        roleId: snowflake,
+        name: z.string().min(1).max(100).optional(),
+        color: z.number().int().min(0).max(0xffffff).optional(),
+        hoist: z.boolean().optional().describe("Show members with this role separately in the member list"),
+        mentionable: z.boolean().optional(),
+        grant: z.array(DiscordPermissions.name).optional(),
+        revoke: z.array(DiscordPermissions.name).optional(),
+        confirm,
+        mfa: DiscordMfa.input.optional(),
+      }),
+      annotations: { ...writeAnnotations, idempotentHint: true },
+    },
+    async ({ guildId, roleId, confirm: confirmed, mfa, ...change }) =>
+      ToolRunner.run(
+        ctx,
+        ToolScope.write,
+        async (discord) => await discord.updateGuildRole(guildId, roleId, change, confirmed, mfa),
+      ),
   );
 }

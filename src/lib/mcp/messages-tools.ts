@@ -2,21 +2,14 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import { DiscordAttachment } from "@/lib/discord/attachment";
 import type { SearchScope } from "@/lib/discord/service";
-import { DiscordRuntime } from "@/lib/discord/runtime";
-import { OAuthContext } from "@/lib/oauth/context";
 import type { DiscordMcpContext } from "./context";
 import { ToolScope } from "./scopes";
 import { ToolRunner } from "./tool-runner";
+import { ToolUploads } from "./uploads";
 import * as z from "zod/v4";
 import { snowflake, confirm, readAnnotations, writeAnnotations, destructiveAnnotations } from "./tool-schema";
 
-const uploadStore = (ctx: DiscordMcpContext) => ctx.uploads?.store ?? DiscordRuntime.uploads();
-const uploadOrigin = (ctx: DiscordMcpContext) => ctx.uploads?.origin ?? OAuthContext.originFromEnv().origin;
-
-const uploadId = z
-  .string()
-  .regex(/^up_[A-Za-z0-9_-]{22}$/)
-  .describe("ID from discord_create_attachment_upload, after its file was PUT to the upload URL");
+const { store: uploadStore, origin: uploadOrigin, uploadId } = ToolUploads;
 const attachment = z.union([
   z.strictObject({ uploadId }),
   z.strictObject({

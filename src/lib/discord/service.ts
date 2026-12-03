@@ -2,13 +2,16 @@ import { Result } from "better-result";
 import { z } from "zod";
 import type { DiscordCredentials } from "./account-store";
 import { DiscordApiSchema as Api } from "./api-schema";
+import { DiscordApplications, type ApplicationUpdate, type Authorization, type BotUpdate } from "./applications";
 import type { DiscordAttachment } from "./attachment";
 import { DiscordGuildLayout, type GuildFolderInput } from "./guild-layout";
 import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
+import { DiscordMfa, type MfaInput } from "./mfa";
 import { DiscordPoll, type PollInput } from "./poll";
 import type { DiscordPresence } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
+import { DiscordRoles, type RoleUpdate } from "./roles";
 
 /** Where to search: one channel or DM, or a whole guild. */
 export type SearchScope = { readonly kind: "channel"; readonly channelId: string } | { readonly kind: "guild"; readonly guildId: string };
@@ -86,6 +89,7 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
     }
   };
   const listGuilds = () => DiscordGuilds.list(rest);
+  const applications = DiscordApplications.create(rest, write);
   const interactions = DiscordInteractions.create(
     rest,
     sessions,
@@ -339,6 +343,34 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
           { method: "DELETE" },
         ),
       );
+    },
+    sendMfaSms: (ticket: string) => DiscordMfa.sendSms(rest, ticket),
+    listGuildRoles: (guildId: string) => DiscordRoles.list(rest, guildId),
+    updateGuildRole: async (guildId: string, roleId: string, change: RoleUpdate, confirm: boolean, mfa?: MfaInput) => {
+      const denied = confirmed(confirm, "update guild role");
+      if (denied) return denied;
+      return DiscordRoles.update(rest, write, guildId, roleId, change, mfa);
+    },
+    listApplications: applications.list,
+    getApplication: applications.get,
+    updateApplication: (applicationId: string, change: ApplicationUpdate, mfa?: MfaInput) =>
+      applications.update(applicationId, change, mfa),
+    updateApplicationBot: (applicationId: string, change: BotUpdate, mfa?: MfaInput) =>
+      applications.updateBot(applicationId, change, mfa),
+    resetApplicationSecret: async (applicationId: string, confirm: boolean, mfa?: MfaInput) => {
+      const denied = confirmed(confirm, "reset client secret");
+      if (denied) return denied;
+      return applications.resetSecret(applicationId, mfa);
+    },
+    resetApplicationBotToken: async (applicationId: string, confirm: boolean, mfa?: MfaInput) => {
+      const denied = confirmed(confirm, "reset bot token");
+      if (denied) return denied;
+      return applications.resetBotToken(applicationId, mfa);
+    },
+    authorizeApplication: async (request: Authorization, confirm: boolean, mfa?: MfaInput) => {
+      const denied = confirmed(confirm, "authorize application");
+      if (denied) return denied;
+      return applications.authorize(request, mfa);
     },
     getGuildLayout: () => DiscordGuildLayout.get(rest),
     replaceGuildLayout: (folders: GuildFolderInput[], confirm: boolean) => {

@@ -36,6 +36,16 @@ const requests: Readonly<Record<string, Record<string, unknown>>> = {
   discord_leave_guild: { guildId: "123", confirm: false },
   discord_get_guild_layout: {},
   discord_replace_guild_layout: { folders: [{ guildIds: ["123"] }], confirm: false },
+  discord_list_guild_roles: { guildId: "123" },
+  discord_update_guild_role: { guildId: "123", roleId: "456", revoke: ["ADMINISTRATOR"], confirm: false },
+  discord_list_applications: {},
+  discord_get_application: { applicationId: "123" },
+  discord_update_application: { applicationId: "123", name: "test" },
+  discord_update_application_bot: { applicationId: "123", username: "test" },
+  discord_reset_application_secret: { applicationId: "123", confirm: false },
+  discord_reset_application_bot_token: { applicationId: "123", confirm: false },
+  discord_authorize_application: { clientId: "123", scopes: ["bot"], guildId: "456", confirm: false },
+  discord_send_mfa_sms: { ticket: "test-ticket" },
   get_status: {},
 };
 const reads = new Set([
@@ -49,6 +59,9 @@ const reads = new Set([
   "discord_search_messages",
   "discord_get_poll_results",
   "discord_get_guild_layout",
+  "discord_list_guild_roles",
+  "discord_list_applications",
+  "discord_get_application",
   "get_status",
 ]);
 const rpc = async (
@@ -104,7 +117,14 @@ test("HTTP MCP exposes every source tool and get_status, preserving annotations 
   for (const tool of tools) {
     expect(tool.annotations.readOnlyHint).toBe(reads.has(tool.name));
     expect(tool.annotations.destructiveHint).toBe(
-      ["discord_delete_own_message", "discord_end_poll", "discord_leave_guild", "discord_replace_guild_layout"].includes(tool.name),
+      [
+        "discord_delete_own_message",
+        "discord_end_poll",
+        "discord_leave_guild",
+        "discord_replace_guild_layout",
+        "discord_reset_application_secret",
+        "discord_reset_application_bot_token",
+      ].includes(tool.name),
     );
     expect(tool.inputSchema.properties).not.toHaveProperty("attachmentPaths");
   }
@@ -157,6 +177,10 @@ test("HTTP scope challenges return 403; destructive calls with confirm false mak
     "discord_leave_guild",
     "discord_replace_guild_layout",
     "discord_join_guild",
+    "discord_update_guild_role",
+    "discord_reset_application_secret",
+    "discord_reset_application_bot_token",
+    "discord_authorize_application",
   ]) {
     const called = result.parse(
       await json(
