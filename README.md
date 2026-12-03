@@ -5,8 +5,8 @@
 <h1 align="center">discord-mcp</h1>
 
 <p align="center">
-  Your Discord accounts, available to your AI agents over MCP.<br>
-  Self-hosted in one Docker container, reachable only over your tailnet.
+  An MCP server that gives AI agents access to your Discord accounts.<br>
+  It runs in one Docker container and is reachable only over your tailnet.
 </p>
 
 <div align="center"><video src="https://github.com/user-attachments/assets/8f9c71f5-aa1e-487e-b191-5146ff0719c0" width="1280" height="800" title="discord-mcp"></video></div>
