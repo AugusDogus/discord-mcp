@@ -82,3 +82,40 @@ test("a 413 names Discord's upload limits", async () => {
   const result = await rest.request("send message", "/channels/123/messages", z.unknown(), { method: "POST" });
   expect(result.isErr() && result.error.message).toContain("Discord allows 10 MiB per file without Nitro");
 });
+test("a two-factor challenge (401, code 60003) names the ticket and methods without rejecting the login", async () => {
+  let marked = 0;
+  const requests: RequestInit[] = [];
+  const rest = DiscordRest.create("test-token-not-real", {
+    fetch: async (_, init) => {
+      requests.push(init);
+      return requests.length === 1
+        ? Response.json(
+            {
+              message: "Two factor is required for this operation",
+              code: 60003,
+              mfa: { ticket: "test-ticket", methods: [{ type: "totp", backup_codes_allowed: true }, { type: "sms" }] },
+            },
+            { status: 401 },
+          )
+        : Response.json({ secret: "ok" });
+    },
+    rejected: async () => {
+      marked++;
+      return Result.ok(undefined);
+    },
+  });
+  const challenged = await rest.request("reset secret", "/applications/1/reset", z.unknown(), { method: "POST" });
+  expect(challenged.isErr()).toBe(true);
+  if (challenged.isErr()) {
+    expect(challenged.error.mfa).toEqual({ ticket: "test-ticket", methods: ["totp", "sms"] });
+    expect(challenged.error.message).toContain("test-ticket");
+    expect(challenged.error.message).toContain("Nothing was changed");
+  }
+  expect(marked).toBe(0);
+  const retried = await rest.request("reset secret", "/applications/1/reset", z.unknown(), {
+    method: "POST",
+    headers: { "x-discord-mfa-authorization": "test-jwt" },
+  });
+  expect(retried.isOk()).toBe(true);
+  expect(new Headers(requests[1]?.headers).get("x-discord-mfa-authorization")).toBe("test-jwt");
+});

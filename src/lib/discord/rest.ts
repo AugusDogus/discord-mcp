@@ -3,10 +3,14 @@ import { z } from "zod";
 import { DiscordAttachment } from "./attachment";
 import { DiscordWebClient } from "./web-client";
 
+/** Discord asked for two-factor verification before this action; nothing was changed. */
+export type MfaChallenge = { readonly ticket: string; readonly methods: readonly string[] };
+
 export class DiscordApiError extends TaggedError("DiscordApiError")<{
   operation: string;
   status: number | null;
   message: string;
+  mfa?: MfaChallenge;
 }> {}
 
 export type DiscordFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -20,7 +24,25 @@ export type RestOptions = {
   readonly query?: URLSearchParams;
   /** Sent as multipart `files[n]` parts beside `payload_json`; the body must name them in `attachments`. */
   readonly files?: readonly DiscordAttachment[];
+  /** Extra request headers, such as the two-factor `x-discord-mfa-authorization` token. */
+  readonly headers?: Readonly<Record<string, string>>;
 };
+
+/** Discord's two-factor challenge body (HTTP 401, code 60003). Only these fields are read. */
+const mfaChallenge = z.object({
+  code: z.literal(60003),
+  mfa: z.object({ ticket: z.string().min(1), methods: z.array(z.object({ type: z.string() })) }),
+});
+const readMfaChallenge = async (response: Response): Promise<MfaChallenge | null> => {
+  const body = await Result.tryPromise({ try: async (): Promise<unknown> => response.json(), catch: () => null });
+  if (body.isErr()) return null;
+  const parsed = mfaChallenge.safeParse(body.value);
+  return parsed.success
+    ? { ticket: parsed.data.mfa.ticket, methods: parsed.data.mfa.methods.map((method) => method.type) }
+    : null;
+};
+const mfaMessage = (operation: string, { ticket, methods }: MfaChallenge) =>
+  `Discord requires two-factor verification to ${operation}. Nothing was changed. Retry the same call within a few minutes with mfa: { ticket: "${ticket}", type, code }, where type is one of: ${methods.join(", ")}. For "sms", first call discord_send_mfa_sms with this ticket to text a code to the account's phone; "totp" takes the authenticator app's current code. Codes expire quickly, so use a fresh one.`;
 
 /** JSON, or multipart when files are attached (fetch then sets the boundary header itself). */
 const encode = (options: RestOptions): { body?: BodyInit; json: boolean } => {
@@ -56,6 +78,7 @@ const create = (token: string, deps: DiscordRestDeps) => {
           headers: {
             ...DiscordWebClient.authorizedHeaders(token),
             ...(isJson ? { "content-type": "application/json" } : {}),
+            ...options.headers,
           },
           ...(body === undefined ? {} : { body }),
           // Uploads of tens of MiB need longer than a JSON request.
@@ -72,6 +95,9 @@ const create = (token: string, deps: DiscordRestDeps) => {
     if (response.isErr()) return response;
     const { status } = response.value;
     if (status === 401) {
+      // A two-factor challenge is also a 401, but the login is still valid.
+      const mfa = await readMfaChallenge(response.value.clone());
+      if (mfa !== null) return Result.err(new DiscordApiError({ operation, status, message: mfaMessage(operation, mfa), mfa }));
       rejected = true;
       const marked = await deps.rejected();
       return Result.err(
