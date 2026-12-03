@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import { DiscordAttachment } from "@/lib/discord/attachment";
+import type { SearchScope } from "@/lib/discord/service";
 import { DiscordRuntime } from "@/lib/discord/runtime";
 import { OAuthContext } from "@/lib/oauth/context";
 import type { DiscordMcpContext } from "./context";
@@ -72,9 +73,11 @@ export function registerMessagesTools(server: McpServer, ctx: DiscordMcpContext)
     {
       scopeChallenge: ToolScope.challenge(ToolScope.read),
       title: "Search messages",
-      description: "Search messages in a guild channel or DM using Discord's server-side search.",
+      description:
+        "Search messages with Discord's server-side search. Give guildId to search every channel of a server at once, or channelId for one channel, thread or DM. Each match includes its channelId and createdAt.",
       inputSchema: z.object({
-        channelId: snowflake,
+        guildId: snowflake.optional().describe("Search the whole server; give this or channelId"),
+        channelId: snowflake.optional().describe("Search one channel, thread or DM; give this or guildId"),
         content: z.string().optional(),
         authorIds: z.array(snowflake).optional(),
         mentionIds: z.array(snowflake).optional(),
@@ -89,8 +92,20 @@ export function registerMessagesTools(server: McpServer, ctx: DiscordMcpContext)
       }),
       annotations: readAnnotations,
     },
-    async ({ channelId, ...search }) =>
-      ToolRunner.run(ctx, ToolScope.read, async (discord) => await discord.searchMessages(channelId, search)),
+    async ({ guildId, channelId, ...search }) =>
+      ToolRunner.run(ctx, ToolScope.read, async (discord) => {
+        const scope: SearchScope | null =
+          guildId !== undefined
+            ? channelId === undefined
+              ? { kind: "guild", guildId }
+              : null
+            : channelId !== undefined
+              ? { kind: "channel", channelId }
+              : null;
+        if (scope === null)
+          return Result.err({ message: "Give exactly one of guildId (whole server) or channelId (one channel or DM). Nothing was searched." });
+        return discord.searchMessages(scope, search);
+      }),
   );
   server.registerTool(
     "discord_create_attachment_upload",

@@ -112,11 +112,22 @@ test("search uses guild REST search and repeated filter keys", async () => {
     { id: "789", guild_id: "123", type: 0 },
     { total_results: 1, messages: [[message]] },
   ]);
-  const result = await h.service.searchMessages("789", { authorIds: ["123", "456"], content: "test", pinned: true });
+  const result = await h.service.searchMessages({ kind: "channel", channelId: "789" }, { authorIds: ["123", "456"], content: "test", pinned: true });
   expect(result.unwrap()).toMatchObject({ total: 1, messages: [{ id: "456", channelId: "789" }] });
   const url = new URL(`https://test.invalid${h.calls[1]?.path}`);
   expect(url.pathname).toBe("/guilds/123/messages/search");
   expect(url.searchParams.getAll("author_id")).toEqual(["123", "456"]);
+  expect(url.searchParams.get("channel_id")).toBe("789");
+});
+test("guild-wide search covers every channel in one request", async () => {
+  const h = serviceHarness([{ total_results: 1, messages: [[message]] }]);
+  const result = await h.service.searchMessages({ kind: "guild", guildId: "123" }, { content: "secret santa" });
+  expect(result.unwrap()).toMatchObject({ total: 1, messages: [{ id: "456" }] });
+  expect(h.calls).toHaveLength(1);
+  const url = new URL(`https://test.invalid${h.calls[0]?.path}`);
+  expect(url.pathname).toBe("/guilds/123/messages/search");
+  expect(url.searchParams.has("channel_id")).toBe(false);
+  expect(url.searchParams.get("content")).toBe("secret santa");
 });
 test("interactions open invisible sessions on demand and post session IDs through REST", async () => {
   const h = serviceHarness([

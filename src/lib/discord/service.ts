@@ -10,6 +10,9 @@ import { DiscordPoll, type PollInput } from "./poll";
 import type { DiscordPresence } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
 
+/** Where to search: one channel or DM, or a whole guild. */
+export type SearchScope = { readonly kind: "channel"; readonly channelId: string } | { readonly kind: "guild"; readonly guildId: string };
+
 export type MessageSearch = {
   content?: string;
   authorIds?: string[];
@@ -116,17 +119,26 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
     },
     fetchMessage: (channelId: string, messageId: string) =>
       rest.request("fetch message", `/channels/${channelId}/messages/${messageId}`, Api.serializedMessage),
-    searchMessages: async (channelId: string, input: MessageSearch) => {
-      const channel = await rest.request("get search channel", `/channels/${channelId}`, Api.channel);
-      if (channel.isErr()) return channel;
-      const query = new URLSearchParams({
-        channel_id: channelId,
+    searchMessages: async (scope: SearchScope, input: MessageSearch) => {
+      let path: string;
+      const query = new URLSearchParams();
+      if (scope.kind === "guild") path = `/guilds/${scope.guildId}/messages/search`;
+      else {
+        const channel = await rest.request("get search channel", `/channels/${scope.channelId}`, Api.channel);
+        if (channel.isErr()) return channel;
+        query.set("channel_id", scope.channelId);
+        path = channel.value.guild_id
+          ? `/guilds/${channel.value.guild_id}/messages/search`
+          : `/channels/${scope.channelId}/messages/search`;
+      }
+      for (const [name, value] of Object.entries({
         include_nsfw: String(input.includeNsfw ?? false),
         offset: String(input.offset ?? 0),
         limit: String(input.limit ?? 25),
         sort_by: "timestamp",
         sort_order: input.sortOrder ?? "desc",
-      });
+      }))
+        query.set(name, value);
       if (input.content !== undefined) query.set("content", input.content);
       if (input.maxId !== undefined) query.set("max_id", input.maxId);
       if (input.minId !== undefined) query.set("min_id", input.minId);
@@ -134,9 +146,6 @@ const create = ({ rest, sessions, credentials, rejected }: DiscordServiceDeps) =
       for (const id of input.authorIds ?? []) query.append("author_id", id);
       for (const id of input.mentionIds ?? []) query.append("mentions", id);
       for (const value of input.has ?? []) query.append("has", value);
-      const path = channel.value.guild_id
-        ? `/guilds/${channel.value.guild_id}/messages/search`
-        : `/channels/${channelId}/messages/search`;
       const result = await rest.request(
         "search messages",
         path,
