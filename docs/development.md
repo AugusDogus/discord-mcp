@@ -40,6 +40,8 @@ TypeScript is strict. Keep expected failures as `better-result` values, validate
 | `src/lib/discord/gateway.ts` / `presence.ts` | On-demand gateway and idle expiry |
 | `src/lib/discord/service.ts` | REST tool operations and ownership guards |
 | `src/lib/discord/attachment.ts` / `attachment-uploads.ts` | Outgoing attachments: inline base64 and in-memory uploads for `PUT /api/uploads/[id]` |
+| `src/lib/discord/applications.ts` / `roles.ts` / `permissions.ts` | Developer portal applications and bots, OAuth2 authorization, guild roles, permission names |
+| `src/lib/discord/mfa.ts` / `secret-pickups.ts` | Two-factor retries, and one-time pickups for `GET /api/secrets/[id]` |
 | `src/lib/discord/interactions.ts` / `slash-command.ts` | Interaction payloads and argument validation |
 | `src/lib/discord/guild-layout.ts` | Versioned protobuf guild-folder updates |
 | `src/lib/discord/account-lease.ts` / `logout.ts` | Per-user serialization and logout |

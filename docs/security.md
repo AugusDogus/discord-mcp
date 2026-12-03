@@ -32,6 +32,10 @@ MCP results never include the Discord token. Discord failures report operation a
 
 Attachment uploads (`PUT /api/uploads/<id>`) carry no OAuth token, because the PUT often comes from the agent's machine while an MCP gateway holds the token. A random upload ID and a separate random `x-upload-token`, created by a write-scoped tool call, authorize one file of at most 50 MiB. The server compares only the token's hash. Only the Discord account of the creating connection can send the upload, and an upload ID from another account reports as not found. nginx raises its 1 MiB request limit only for this path (51 MiB) and for `/api/mcp` (16 MiB, for inline base64 attachments). The server never fetches attachment URLs, so attachments cannot be used to reach internal addresses.
 
+Secret pickups (`GET /api/secrets/<id>`) hand out a new client secret or bot token after a reset tool, so the secret never enters a tool result, the agent's context or a transcript. Like uploads, they carry no OAuth token: a random pickup ID and a separate random `x-pickup-token`, created by a write-scoped reset call, authorize one read. The server compares only the token's hash, deletes the pickup when collected, and keeps it only in memory for at most 15 minutes. Responses are `no-store`.
+
+Discord asks for two-factor verification with HTTP 401 and code 60003. The REST client reads only that code and the ticket and method names from the body, reports them to the agent, and does not treat the challenge as a rejected login. Any other 401 still marks the login rejected. The agent supplies the code; this server never stores two-factor codes or tickets.
+
 A complete data copy can also forge access tokens for existing grants. A single agent token permits only that grant's scopes while valid and while the server is reachable over the tailnet. The confirmation parameter on destructive tools is an agent contract, not a separate human approval screen.
 
 ## Logout and recovery

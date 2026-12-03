@@ -61,9 +61,12 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_get_user` | read | User profile |
 | `discord_fetch_messages` | read | Up to 100 messages, with before/after cursors |
 | `discord_fetch_message` | read | One message |
-| `discord_search_messages` | read | Discord server-side search with author, content and other filters |
+| `discord_search_messages` | read | Discord server-side search of a whole server (`guildId`) or one channel or DM (`channelId`), with author, content and other filters |
 | `discord_get_poll_results` | read | Vote counts per answer of a poll, optionally with each answer's voters |
 | `discord_get_guild_layout` | read | Ordered guild folders |
+| `discord_list_guild_roles` | read | A server's roles, highest first, with permissions by name; a bot's own role has `botId` |
+| `discord_list_applications` | read | The account's developer portal applications with redirects, install settings and bot profile; never secrets |
+| `discord_get_application` | read | One application's settings |
 | `discord_open_dm` | write | Open or retrieve a DM |
 | `discord_send_message` | write | Send or reply with text, up to 10 attachments, or both; optionally silently |
 | `discord_create_attachment_upload` | write | One-time upload URL for a file to attach to `discord_send_message` |
@@ -81,6 +84,13 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_join_guild` | write | Join by invite; requires `confirm: true` |
 | `discord_leave_guild` | write | Leave a guild you do not own; requires `confirm: true` |
 | `discord_replace_guild_layout` | write | Replace the full ordered layout; requires `confirm: true` |
+| `discord_update_guild_role` | write | Rename or recolor a role, or `grant`/`revoke` permissions by name keeping the rest; requires `confirm: true` |
+| `discord_update_application` | write | Name, description, icon, OAuth2 redirect URIs, public or private, install links, interactions endpoint, links and tags |
+| `discord_update_application_bot` | write | The bot's username, avatar and banner |
+| `discord_reset_application_secret` | write | New client secret, revoking the old ones, delivered by one-time pickup URL; requires `confirm: true` |
+| `discord_reset_application_bot_token` | write | New bot token, revoking the old ones, delivered by one-time pickup URL; requires `confirm: true` |
+| `discord_authorize_application` | write | Approve an OAuth2 authorization as your account: add a bot to a server, or complete a "Sign in with Discord" flow; requires `confirm: true` |
+| `discord_send_mfa_sms` | write | Text a two-factor code for a ticket |
 
 Names, input schemas and behavior annotations follow [discord-selfbot-mcp](https://github.com/AugusDogus/discord-selfbot-mcp), except attachments. This server is remote and cannot read paths on your agent's computer, so `attachmentPaths` is replaced by `attachments`, an array of up to 10 entries, each either `{ uploadId }` or `{ filename, data }`. A message needs text, attachments or both. Fetch tools include attachment URLs and metadata.
 
@@ -93,6 +103,22 @@ To attach a file from the agent's machine:
 Uploads hold up to 50 MiB each, expire 15 minutes after creation and are removed once a message carrying them is sent. Only the Discord account of the connection that created an upload can send it, and each account holds at most 10 at a time. A failed send keeps its uploads until they expire, so a retry can reuse them.
 
 Bytes the agent already holds, such as a file another tool returned inside an Executor program, can go inline as `{ filename, data }` in standard or URL-safe base64 (a `data:` URL also works), up to 10 MiB per message in total. Discord's own limit is 10 MiB per file without Nitro, 50 MiB with Nitro Basic and 500 MiB with Nitro, and 50 or 100 MiB in servers boosted to level 2 or 3. When Discord refuses a file as too large, the error lists these limits and nothing is sent. The server does not fetch files from URLs.
+
+## Developer portal, roles and two-factor
+
+Agents can manage your own Discord applications without a browser: OAuth2 redirect URIs, icon, description, whether the bot is public, install links, the bot's name, avatar and banner, and resetting the client secret or bot token. `discord_authorize_application` approves Discord's consent screen as your account, to add a bot to a server with named permissions or to finish a website's "Sign in with Discord" flow from a script that holds the site's cookies. Creating a new application is not available, because Discord shows a captcha; create it in the developer portal and let the agent do the rest.
+
+Images (icons, avatars, banners) are PNG, JPEG, GIF or WebP, uploaded first with `discord_create_attachment_upload` and passed as `{ uploadId }`, or inline as `{ data }` in base64. The type is read from the file's bytes. `null` removes an image.
+
+A new client secret or bot token is never returned in a tool result. The reset tool holds it in server memory and returns a one-time pickup URL with an `x-pickup-token` header and a `curl` command that saves it to a file. The pickup works once and expires after 15 minutes; a restart discards it. The new secret is active at Discord either way, so if the pickup is lost, reset again.
+
+When Discord asks for two-factor verification (usually for secret and token resets), the call fails without changing anything and names a ticket and the methods the account allows. Retry the same call with `mfa: { ticket, type, code }`, where `type` is `totp`, `sms`, `backup` or `password`. For `sms`, first call `discord_send_mfa_sms` with the ticket. A two-factor challenge does not sign the account out; only a rejected token does.
+
+`discord_update_guild_role` changes permissions by name: `grant` adds and `revoke` removes, and every other bit is kept, including ones this server does not name. For example, revoke `ADMINISTRATOR` from a bot added with an Administrator invite.
+
+Successful tool results also carry `structuredContent`: objects as they are, lists as `{ items }`.
+
+## Message behavior
 
 Mentions are disabled on sends unless `allowMentions: true`; edits disable mentions too. Destructive calls reject `confirm: false` before requesting a target. Guild layout replacement requires every current guild exactly once and uses Discord's data version to detect concurrent changes. Its settings patch contains only guild folders and ordering.
 
