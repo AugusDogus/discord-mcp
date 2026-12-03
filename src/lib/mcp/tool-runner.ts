@@ -11,10 +11,17 @@ import type { DiscordMcpContext } from "./context";
 import { ToolScope } from "./scopes";
 
 const failure = (message: string): CallToolResult => ({ isError: true, content: [{ type: "text", text: message }] });
+/** MCP structured content must be an object, so lists arrive as `{ items }` and other values as `{ value }`. */
+const structured = (value: unknown): Record<string, unknown> =>
+  Array.isArray(value)
+    ? { items: value }
+    : typeof value === "object" && value !== null
+      ? Object.fromEntries(Object.entries(value))
+      : { value };
 const toToolResult = <T>(result: Result<T, { readonly message: string }>): CallToolResult =>
   result.isErr()
     ? failure(result.error.message)
-    : { content: [{ type: "text", text: JSON.stringify(result.value, null, 2) }] };
+    : { content: [{ type: "text", text: JSON.stringify(result.value, null, 2) }], structuredContent: structured(result.value) };
 
 const load = async (account: DiscordAccountKey) => {
   const credentials = await DiscordAccountStore.credentials(getDb(), account);
