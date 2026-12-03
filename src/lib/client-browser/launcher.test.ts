@@ -18,8 +18,11 @@ const fixture = async () => {
   await writeFile(xvfbPath, `#!/bin/sh\ntrap 'touch "${directory}/xvfb-stopped"; exit 0' TERM\necho 99\nsleep 60 &\nwait\n`);
   await chmod(chromiumPath, 0o700);
   await chmod(xvfbPath, 0o700);
+  const extensionPath = join(directory, "vencord");
+  await mkdir(extensionPath);
+  await writeFile(join(extensionPath, "manifest.json"), "{}");
   const profileRoot = join(directory, "client");
-  const launcher = ClientLauncher.create({ chromiumPath, profileRoot, extensionPath: join(directory, "vencord"), display: { kind: "xvfb", xvfbPath }, stopTimeoutMs: 500 });
+  const launcher = ClientLauncher.create({ chromiumPath, profileRoot, extensionPath, display: { kind: "xvfb", xvfbPath }, stopTimeoutMs: 500 });
   return { directory, profileRoot, launcher, cleanup: () => rm(directory, { recursive: true, force: true }) };
 };
 
@@ -39,13 +42,16 @@ test("launch adopts the profile the login browser handed off, keeps it after clo
     expect(args).toContain(`--user-data-dir=${profile}`);
     expect(args).toContain("--ozone-platform=x11");
     expect(args).not.toContain("--headless=new");
+    // Chrome writes indexed declarativeNetRequest rules into an unpacked extension's folder, so it loads a writable copy.
+    expect(args).toContain(`--load-extension=${join(profile, "vencord-extension")}`);
+    expect(await readFile(join(profile, "vencord-extension", "manifest.json"), "utf8")).toBe("{}");
     expect(await readFile(join(profile, "logged-in"), "utf8")).toBe("from the login browser");
     expect(await exists(handoff)).toBe(false);
     expect((await stat(join(f.profileRoot, "profiles"))).mode & 0o777).toBe(0o700);
     (await browser.close()).unwrap();
     expect(browser.hasExited()).toBe(true);
     expect(await exists(join(f.directory, "xvfb-stopped"))).toBe(true);
-    expect(await readdir(profile)).toEqual(["logged-in"]);
+    expect((await readdir(profile)).sort()).toEqual(["logged-in", "vencord-extension"]);
   } finally {
     await f.cleanup();
   }
