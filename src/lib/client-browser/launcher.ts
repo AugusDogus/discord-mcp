@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { cp, mkdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { Result, TaggedError } from "better-result";
@@ -145,13 +145,19 @@ const create = (config: Config): ClientLauncher => ({
           await rename(handoff, profile);
         }
         await mkdir(profile, { recursive: true, mode: 0o700 });
+        // Chrome writes indexed declarativeNetRequest rules into an unpacked
+        // extension's folder; from the read-only image copy, Vencord fails to load
+        // (and a windowed Chromium blocks on the error dialog).
+        const extension = join(profile, "vencord-extension");
+        await rm(extension, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await cp(config.extensionPath, extension, { recursive: true });
         let display: string | undefined;
         if (config.display.kind === "xvfb") {
           const started = await startXvfb(config.display.xvfbPath, config.stopTimeoutMs);
           xvfb = started.xvfb;
           display = started.display;
         }
-        const child = spawn(config.chromiumPath, args(profile, config.extensionPath, config.display), {
+        const child = spawn(config.chromiumPath, args(profile, extension, config.display), {
           stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
           env: {
             ...process.env,
