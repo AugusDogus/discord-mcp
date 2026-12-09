@@ -10,7 +10,7 @@ import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
 import { DiscordMfa, type MfaInput } from "./mfa";
 import { DiscordPoll, type PollInput } from "./poll";
-import type { DiscordPresence } from "./presence";
+import type { SessionProvider } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
 import { DiscordRoles, type RoleUpdate } from "./roles";
 
@@ -42,13 +42,13 @@ export type SendMessage = {
 };
 export type DiscordServiceDeps = {
   readonly rest: DiscordRest;
-  readonly sessions: DiscordPresence;
+  readonly sessions: SessionProvider;
   readonly credentials: DiscordCredentials;
   readonly rejected: () => Promise<Result<unknown, { readonly message: string }>>;
   /** The account's Discord web client (DISCORD_MCP_CLIENT=vencord); tools that support it read its state instead of calling REST. */
   readonly client?: DiscordClient;
 };
-export type DiscordClient = { readonly call: (tool: string) => Promise<Result<unknown, { readonly message: string }>> };
+export type DiscordClient = { readonly call: (tool: string, args?: unknown) => Promise<Result<unknown, { readonly message: string }>> };
 
 const create = ({ rest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
   const { record, token } = credentials;

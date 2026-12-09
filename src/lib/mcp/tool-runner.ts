@@ -32,13 +32,15 @@ const load = async (account: DiscordAccountKey) => {
     return Result.err({
       message: "Discord signed this connection's account out. Log in to that account again from the discord-mcp dashboard (Add account), then retry. Nothing was sent.",
     });
+  const client = ClientBrowserRuntime.forAccount(account.accountId, credentials.value.token, credentials.value.record.user.id);
   return Result.ok(
     DiscordService.create({
       credentials: credentials.value,
-      rest: DiscordRuntime.rest(account, credentials.value.token),
-      sessions: DiscordRuntime.sessions(),
+      // With the Discord client, every request and gateway session is the client's own.
+      rest: client === undefined ? DiscordRuntime.rest(account, credentials.value.token) : DiscordRuntime.clientRest(account, client),
+      sessions: client === undefined ? DiscordRuntime.sessions() : ClientBrowserRuntime.presence().provider(client),
       rejected: () => DiscordAccountStore.markRejected(getDb(), account),
-      client: ClientBrowserRuntime.forAccount(account.accountId, credentials.value.token, credentials.value.record.user.id),
+      client,
     }),
   );
 };

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Result } from "better-result";
 import { z } from "zod";
 import { DiscordApiSchema } from "./api-schema";
-import type { DiscordPresence } from "./presence";
+import type { SessionProvider } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
 import { DiscordSlashCommand } from "./slash-command";
 
@@ -36,7 +36,7 @@ const find = (items: Component[], id: string): Component | undefined => {
 };
 const create = (
   rest: DiscordRest,
-  sessions: DiscordPresence,
+  sessions: SessionProvider,
   account: InteractionAccount,
   rejected: () => Promise<Result<unknown, { readonly message: string }>>,
 ) => {

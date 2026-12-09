@@ -31,7 +31,11 @@ export type ClientSessionDeps = {
 
 const DISCORD_APP = "https://discord.com/app";
 const BRIDGE = 'globalThis[Symbol.for("discord-mcp.client")]';
-const answerSchema = z.union([z.object({ ok: z.literal(true), value: z.unknown() }), z.object({ ok: z.literal(false), error: z.string() })]);
+/** `holdMs` keeps the client open at least that long, e.g. while the user answers a captcha it is showing. */
+const answerSchema = z.union([
+  z.object({ ok: z.literal(true), value: z.unknown(), holdMs: z.number().int().positive().optional() }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
 /**
  * Discord's fast-connect script identifies to the gateway before the client
  * (and Vencord's patches) load, without a presence, so the session would start
@@ -70,8 +74,8 @@ const create = (deps: ClientSessionDeps) => {
     return next;
   };
 
-  const evaluate = async (session: { browser: ClientBrowser; sessionId: string }, tool: string) => {
-    const expression = `(async () => { const bridge = ${BRIDGE}; return bridge === undefined ? null : await bridge.call(${JSON.stringify(tool)}); })()`;
+  const evaluate = async (session: { browser: ClientBrowser; sessionId: string }, tool: string, args: unknown = null) => {
+    const expression = `(async () => { const bridge = ${BRIDGE}; return bridge === undefined ? null : await bridge.call(${JSON.stringify(tool)}, ${JSON.stringify(args)}); })()`;
     const sent = await session.browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session.sessionId);
     if (sent.isErr()) return Result.err(fromCdp("bridge", `Could not reach the Discord client for "${tool}".`)(sent.error));
     const parsed = evaluateSchema.safeParse(sent.value);
@@ -83,7 +87,7 @@ const create = (deps: ClientSessionDeps) => {
     const answer = Result.try(() => answerSchema.safeParse(JSON.parse(raw)));
     if (answer.isErr() || !answer.value.success) return Result.err(bridgeError(`The discord-mcp bridge returned an unreadable answer for "${tool}".`));
     const data = answer.value.data;
-    return data.ok ? Result.ok({ value: data.value }) : Result.err(bridgeError(data.error));
+    return data.ok ? Result.ok({ value: data.value, holdMs: data.holdMs ?? 0 }) : Result.err(bridgeError(data.error));
   };
 
   const close = async (key: string) => {
@@ -179,7 +183,7 @@ const create = (deps: ClientSessionDeps) => {
   };
 
   /** Runs one bridge tool for the account, starting its client if needed, and restarts the idle timer. */
-  const call = (account: ClientAccount, tool: string): Promise<Result<unknown, ClientBrowserError>> =>
+  const call = (account: ClientAccount, tool: string, args?: unknown): Promise<Result<unknown, ClientBrowserError>> =>
     serial(account.key, async () => {
       let session = sessions.get(account.key);
       if (session !== undefined && session.browser.hasExited()) {
@@ -193,12 +197,25 @@ const create = (deps: ClientSessionDeps) => {
         sessions.set(account.key, session);
       }
       if (session.timer !== null) clearTimeout(session.timer);
-      const answer = await evaluate(session, tool);
+      const answer = await evaluate(session, tool, args);
       const current = session;
-      current.timer = setTimeout(() => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))), current.idleMs);
+      const holdMs = answer.isOk() && answer.value !== null ? answer.value.holdMs : 0;
+      current.timer = setTimeout(
+        () => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))),
+        Math.max(current.idleMs, holdMs),
+      );
       current.timer.unref?.();
       if (answer.isErr()) return answer;
       return answer.value === null ? Result.err(bridgeError(`The discord-mcp bridge is not loaded in the Discord client, so "${tool}" did not run.`)) : Result.ok(answer.value.value);
+    });
+
+  /** Runs a bridge tool only if the account's client is already open, without starting one or extending its idle time. */
+  const callIfOpen = (key: string, tool: string, args?: unknown): Promise<Result<unknown, ClientBrowserError>> =>
+    serial(key, async () => {
+      const session = sessions.get(key);
+      if (session === undefined || session.browser.hasExited()) return Result.ok(null);
+      const answer = await evaluate(session, tool, args);
+      return answer.isErr() ? answer : Result.ok(answer.value?.value ?? null);
     });
 
   /** Closes the account's client and deletes its profile, for logout and rejected logins. */
@@ -209,7 +226,7 @@ const create = (deps: ClientSessionDeps) => {
       return closed.isErr() ? closed : forgotten;
     });
 
-  return { call, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
+  return { call, callIfOpen, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
 };
 
 export type ClientSession = ReturnType<typeof create>;
