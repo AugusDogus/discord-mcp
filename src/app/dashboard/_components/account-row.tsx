@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { Actions, Alert, buttonClass, Spinner } from "@/app/_components/ui";
+import { ClientPrompt } from "./client-prompt";
 
 const post = (path: string, body: unknown) =>
   fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -26,8 +27,11 @@ export type AccountRowView =
       readonly handle: string;
       readonly avatarUrl: string;
       readonly presenceOnWrite: boolean;
-      readonly verified: boolean;
+      /** `idle`: the Discord client is closed; the login is checked when an agent next uses it. */
+      readonly health: "verified" | "unknown" | "idle";
       readonly message: string | null;
+      /** Tools run in this account's Discord client (DISCORD_MCP_CLIENT=vencord), which may need the user for a prompt. */
+      readonly client: boolean;
     }
   | { readonly kind: "rejected"; readonly id: string; readonly name: string; readonly handle: string; readonly avatarUrl: string }
   | { readonly kind: "unreadable"; readonly id: string; readonly message: string };
@@ -40,7 +44,7 @@ export function AccountRow({ account }: { account: AccountRowView }) {
   const [pending, setPending] = useState(false);
   const [enabled, setEnabled] = useState(account.kind === "connected" && account.presenceOnWrite);
   const [error, setError] = useState<string | null>(null);
-  const watched = account.kind === "connected" ? account.verified : null;
+  const watched = account.kind === "connected" ? account.health : null;
   useEffect(() => {
     if (watched === null) return;
     const controller = new AbortController();
@@ -53,9 +57,9 @@ export function AccountRow({ account }: { account: AccountRowView }) {
         if (response.ok) {
           const body: unknown = await response.json();
           const parsed = z
-            .object({ kind: z.enum(["connected", "login"]), health: z.enum(["verified", "unknown"]).optional() })
+            .object({ kind: z.enum(["connected", "login"]), health: z.enum(["verified", "unknown", "idle"]).optional() })
             .safeParse(body);
-          if (parsed.success && (parsed.data.kind === "login" || (parsed.data.health === "verified") !== watched))
+          if (parsed.success && (parsed.data.kind === "login" || parsed.data.health !== watched))
             router.refresh();
         } else if (response.status === 401) router.refresh();
       } catch {
@@ -112,11 +116,17 @@ export function AccountRow({ account }: { account: AccountRowView }) {
               <p className="flex items-center gap-2 text-sm text-muted">
                 <span
                   aria-hidden
-                  className={`size-2 shrink-0 rounded-full ${account.kind === "rejected" ? "bg-danger" : account.verified ? "bg-success" : "bg-warning"}`}
+                  className={`size-2 shrink-0 rounded-full ${account.kind === "rejected" ? "bg-danger" : account.health === "verified" ? "bg-success" : account.health === "idle" ? "bg-surface-muted" : "bg-warning"}`}
                 />
                 <span className="truncate">{account.handle}</span>
                 <span className="sr-only">
-                  {account.kind === "rejected" ? "Signed out by Discord" : account.verified ? "Login verified" : "Login check unavailable"}
+                  {account.kind === "rejected"
+                    ? "Signed out by Discord"
+                    : account.health === "verified"
+                      ? "Login verified"
+                      : account.health === "idle"
+                        ? "Login checked when an agent next uses it"
+                        : "Login check unavailable"}
                 </span>
               </p>
             )}
@@ -175,6 +185,7 @@ export function AccountRow({ account }: { account: AccountRowView }) {
           />
         </label>
       ) : null}
+      {account.kind === "connected" && account.client ? <ClientPrompt accountId={account.id} /> : null}
       {notice ? (
         <div className="border-t border-border p-4">
           <Alert tone={error ? "danger" : "warning"}>{notice}</Alert>

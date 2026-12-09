@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Alert, AppShell, buttonClass, Section } from "@/app/_components/ui";
 import { requireCurrentUser } from "@/app/_lib/session";
 import { Env } from "@/lib/env";
+import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { DiscordRuntime, type DashboardAccount } from "@/lib/discord/runtime";
 import { CallbackUrl } from "@/app/sign-in/callback-url";
 import { AccountRow, type AccountRowView } from "./_components/account-row";
@@ -66,5 +67,13 @@ const rowOf = (account: DashboardAccount): AccountRowView => {
   const profile = { id: record.id, name: DiscordUser.displayName(record.user), handle: DiscordUser.handle(record.user), avatarUrl: DiscordUser.avatarUrl(record.user) };
   return health.kind === "login"
     ? { kind: "rejected", ...profile }
-    : { kind: "connected", ...profile, presenceOnWrite: record.presenceOnWrite, verified: health.health === "verified", message: health.message ?? null };
+    : {
+        kind: "connected",
+        ...profile,
+        presenceOnWrite: record.presenceOnWrite,
+        health: health.health,
+        // A closed client is the normal state, not a problem to show.
+        message: health.health === "idle" ? null : (health.message ?? null),
+        client: ClientBrowserRuntime.enabled(),
+      };
 };

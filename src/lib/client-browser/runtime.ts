@@ -1,6 +1,7 @@
 import { Result } from "better-result";
 import { ClientPresence } from "./client-presence";
-import { ClientSession } from "./client-session";
+import { z } from "zod";
+import { ClientSession, type ClientInput } from "./client-session";
 import { ClientLauncher } from "./launcher";
 
 /**
@@ -65,4 +66,23 @@ const ifOpen = (accountId: string, tool: string, args?: unknown) => {
   return global[key] === undefined ? Promise.resolve(Result.ok(null)) : global[key].callIfOpen(accountId, tool, args);
 };
 
-export const ClientBrowserRuntime = { enabled, forAccount, presence, ifOpen, stop, handoffDir } as const;
+const promptsSchema = z.object({ open: z.array(z.string()) });
+/** The captcha or two-factor prompts an open client is showing, or null when it is closed (never started for this). */
+const prompts = async (accountId: string): Promise<Result<readonly string[] | null, { readonly message: string }>> => {
+  const answer = await ifOpen(accountId, "prompts");
+  if (answer.isErr() || answer.value === null) return answer.isErr() ? answer : Result.ok(null);
+  const parsed = promptsSchema.safeParse(answer.value);
+  return parsed.success ? Result.ok(parsed.data.open) : Result.err({ message: "The Discord client reported its prompts in an unexpected shape. Update the discord-mcp bridge." });
+};
+/** A JPEG of an open client's page, or null when it is closed. */
+const screenshot = (accountId: string) => {
+  const global: ClientGlobal = globalThis;
+  return global[key] === undefined ? Promise.resolve(Result.ok(null)) : global[key].screenshot(accountId);
+};
+/** One click, text or key to an open client's page; false when it is closed. */
+const input = (accountId: string, event: ClientInput) => {
+  const global: ClientGlobal = globalThis;
+  return global[key] === undefined ? Promise.resolve(Result.ok(false)) : global[key].input(accountId, event);
+};
+
+export const ClientBrowserRuntime = { enabled, forAccount, presence, ifOpen, prompts, screenshot, input, stop, handoffDir } as const;

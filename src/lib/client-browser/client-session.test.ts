@@ -45,6 +45,8 @@ const harness = (options: { readyAfter?: number; userId?: string; invisible?: bo
               return Result.ok({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/142.0.0.0 Safari/537.36" });
             case "Page.addScriptToEvaluateOnNewDocument":
               return Result.ok({ identifier: "boot-1" });
+            case "Page.captureScreenshot":
+              return Result.ok({ data: Buffer.from("jpeg-bytes").toString("base64") });
             case "Runtime.evaluate": {
               const expression = String(params.expression);
               if (expression.includes('call("ready",')) {
@@ -211,5 +213,28 @@ test("callIfOpen reaches an open client but never starts one", async () => {
   await h.session.call(account, "listGuilds");
   expect((await h.session.callIfOpen(account.key, "presence", { online: false })).unwrap()).toEqual({ online: false });
   expect(h.counts().launched).toBe(1);
+  await h.session.close(account.key);
+});
+test("the view of an open client is a JPEG screenshot, and input reaches its page; a closed client is never started for it", async () => {
+  const h = harness({ tools: { listGuilds: answer([]) } });
+  expect((await h.session.screenshot(account.key)).unwrap()).toBeNull();
+  expect((await h.session.input(account.key, { kind: "click", x: 10, y: 20 })).unwrap()).toBe(false);
+  expect(h.counts().launched).toBe(0);
+  await h.session.call(account, "listGuilds");
+  const shot = (await h.session.screenshot(account.key)).unwrap();
+  expect(shot).toEqual(new Uint8Array(Buffer.from("jpeg-bytes")));
+  expect((await h.session.input(account.key, { kind: "click", x: 10, y: 20 })).unwrap()).toBe(true);
+  expect((await h.session.input(account.key, { kind: "text", text: "123456" })).unwrap()).toBe(true);
+  expect((await h.session.input(account.key, { kind: "key", key: "Enter" })).unwrap()).toBe(true);
+  const sent = h.calls.filter((call) => ["Page.captureScreenshot", "Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent"].includes(call.method));
+  expect(sent).toEqual([
+    { method: "Page.captureScreenshot", params: { format: "jpeg", quality: 70 }, sessionId: "session-1" },
+    { method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 10, y: 20 }, sessionId: "session-1" },
+    { method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 10, y: 20, button: "left", clickCount: 1 }, sessionId: "session-1" },
+    { method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 10, y: 20, button: "left", clickCount: 1 }, sessionId: "session-1" },
+    { method: "Input.insertText", params: { text: "123456" }, sessionId: "session-1" },
+    { method: "Input.dispatchKeyEvent", params: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, sessionId: "session-1" },
+    { method: "Input.dispatchKeyEvent", params: { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, sessionId: "session-1" },
+  ]);
   await h.session.close(account.key);
 });

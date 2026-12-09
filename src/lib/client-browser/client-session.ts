@@ -57,6 +57,14 @@ const bootScript = (token: string, origin: string) => {
   return `if (location.origin === ${JSON.stringify(origin)} && localStorage.getItem("token") !== ${stored}) localStorage.setItem("token", ${stored});`;
 };
 
+/** What the dashboard sends to the client's page while the user answers a prompt there. */
+export type ClientInput =
+  | { readonly kind: "click"; readonly x: number; readonly y: number }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "key"; readonly key: "Enter" | "Backspace" | "Tab" | "Escape" };
+const KEY_CODES = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27 } as const;
+const screenshotSchema = z.object({ data: z.string() });
+
 type Session = { readonly browser: ClientBrowser; readonly sessionId: string; readonly idleMs: number; timer: ReturnType<typeof setTimeout> | null };
 
 const bridgeError = (message: string) => new ClientBrowserError({ reason: "bridge", message });
@@ -218,6 +226,45 @@ const create = (deps: ClientSessionDeps) => {
       return answer.isErr() ? answer : Result.ok(answer.value?.value ?? null);
     });
 
+  /** The open, running client for a key, without starting one or touching its idle time. */
+  const running = (key: string) => {
+    const session = sessions.get(key);
+    return session === undefined || session.browser.hasExited() ? null : session;
+  };
+  const send = (session: Session, method: string, params: Record<string, unknown>) =>
+    session.browser.cdp.send(method, params, session.sessionId).then((sent) => (sent.isErr() ? Result.err(fromCdp("bridge", "The Discord client's page did not respond.")(sent.error)) : sent));
+
+  /** A JPEG of the open client's page, or null when it is not open. */
+  const screenshot = async (key: string): Promise<Result<Uint8Array | null, ClientBrowserError>> => {
+    const session = running(key);
+    if (session === null) return Result.ok(null);
+    const shot = await send(session, "Page.captureScreenshot", { format: "jpeg", quality: 70 });
+    if (shot.isErr()) return shot;
+    const parsed = screenshotSchema.safeParse(shot.value);
+    return parsed.success ? Result.ok(new Uint8Array(Buffer.from(parsed.data.data, "base64"))) : Result.err(bridgeError("The Discord client's page returned no screenshot."));
+  };
+
+  /** Sends one click, text or key to the open client's page; false when it is not open. */
+  const input = async (key: string, event: ClientInput): Promise<Result<boolean, ClientBrowserError>> => {
+    const session = running(key);
+    if (session === null) return Result.ok(false);
+    const steps: [string, Record<string, unknown>][] =
+      event.kind === "click"
+        ? [
+            ["Input.dispatchMouseEvent", { type: "mouseMoved", x: event.x, y: event.y }],
+            ["Input.dispatchMouseEvent", { type: "mousePressed", x: event.x, y: event.y, button: "left", clickCount: 1 }],
+            ["Input.dispatchMouseEvent", { type: "mouseReleased", x: event.x, y: event.y, button: "left", clickCount: 1 }],
+          ]
+        : event.kind === "text"
+          ? [["Input.insertText", { text: event.text }]]
+          : (["keyDown", "keyUp"] as const).map((type) => ["Input.dispatchKeyEvent", { type, key: event.key, code: event.key, windowsVirtualKeyCode: KEY_CODES[event.key] }]);
+    for (const [method, params] of steps) {
+      const sent = await send(session, method, params);
+      if (sent.isErr()) return sent;
+    }
+    return Result.ok(true);
+  };
+
   /** Closes the account's client and deletes its profile, for logout and rejected logins. */
   const forget = (key: string) =>
     serial(key, async () => {
@@ -226,7 +273,7 @@ const create = (deps: ClientSessionDeps) => {
       return closed.isErr() ? closed : forgotten;
     });
 
-  return { call, callIfOpen, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
+  return { call, callIfOpen, screenshot, input, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
 };
 
 export type ClientSession = ReturnType<typeof create>;
