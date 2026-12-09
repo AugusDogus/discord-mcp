@@ -114,7 +114,12 @@ const unchanged = (operation: string) =>
 const defined = (entries: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined));
 
-const create = (rest: DiscordRest, write: Write) => {
+/**
+ * Application tools. `rest` is the developer portal's own page (its requests
+ * carry the portal's headers, as when you use it); `app` is the main Discord
+ * web app, whose OAuth2 consent screen `authorize` stands in for.
+ */
+const create = (rest: DiscordRest, app: DiscordRest, write: Write) => {
   const get = (applicationId: string) =>
     rest.request("get application", `/applications/${applicationId}`, application.transform(serialize));
   return {
@@ -226,8 +231,8 @@ const create = (rest: DiscordRest, write: Write) => {
         permissions: request.permissions === undefined ? undefined : DiscordPermissions.fromNames(request.permissions),
       });
       return write(() =>
-        DiscordMfa.elevated(rest, mfa, (headers) =>
-          rest.request(
+        DiscordMfa.elevated(app, mfa, (headers) =>
+          app.request(
             "authorize application",
             "/oauth2/authorize",
             z

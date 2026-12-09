@@ -103,6 +103,8 @@ export const serviceHarness = (responses: unknown[] = [], online = false, answer
   };
   const service = DiscordService.create({
     rest,
+    // The portal's page and the app's page share one fake REST transport here.
+    portalRest: rest,
     sessions,
     credentials: {
       token: "test-token-not-real",

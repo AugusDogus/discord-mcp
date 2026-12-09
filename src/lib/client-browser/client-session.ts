@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import { z } from "zod";
 import type { CdpError } from "./cdp";
 import { ClientBrowserError, type ClientBrowser, type ClientLauncher } from "./launcher";
+import { PortalBridge } from "./portal-bridge";
 
 /**
  * Runs the Discord web client (with Vencord and the discord-mcp bridge plugin)
@@ -65,7 +66,19 @@ export type ClientInput =
 const KEY_CODES = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27 } as const;
 const screenshotSchema = z.object({ data: z.string() });
 
-type Session = { readonly browser: ClientBrowser; readonly sessionId: string; readonly idleMs: number; timer: ReturnType<typeof setTimeout> | null };
+/** The app's page, or the developer portal's page in the same browser. */
+export type ClientSurface = "app" | "portal";
+type Session = {
+  readonly browser: ClientBrowser;
+  readonly sessionId: string;
+  readonly idleMs: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** The developer portal's page, opened on its first use. */
+  portal: string | null;
+  /** The page that last showed the user a prompt; the dashboard's view shows it. */
+  viewing: ClientSurface;
+};
+const portalReadySchema = z.object({ ready: z.boolean(), loggedIn: z.boolean() });
 
 const bridgeError = (message: string) => new ClientBrowserError({ reason: "bridge", message });
 const fromCdp = (reason: ClientBrowserError["reason"], context: string) => (error: CdpError) =>
@@ -82,9 +95,9 @@ const create = (deps: ClientSessionDeps) => {
     return next;
   };
 
-  const evaluate = async (session: { browser: ClientBrowser; sessionId: string }, tool: string, args: unknown = null) => {
-    const expression = `(async () => { const bridge = ${BRIDGE}; return bridge === undefined ? null : await bridge.call(${JSON.stringify(tool)}, ${JSON.stringify(args)}); })()`;
-    const sent = await session.browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session.sessionId);
+  /** Evaluates a bridge call on one page and reads its JSON answer; null when the bridge is not loaded there. */
+  const evaluateOn = async (browser: ClientBrowser, sessionId: string, expression: string, tool: string) => {
+    const sent = await browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
     if (sent.isErr()) return Result.err(fromCdp("bridge", `Could not reach the Discord client for "${tool}".`)(sent.error));
     const parsed = evaluateSchema.safeParse(sent.value);
     if (!parsed.success || parsed.data.exceptionDetails !== undefined)
@@ -97,6 +110,13 @@ const create = (deps: ClientSessionDeps) => {
     const data = answer.value.data;
     return data.ok ? Result.ok({ value: data.value, holdMs: data.holdMs ?? 0 }) : Result.err(bridgeError(data.error));
   };
+  const evaluate = (session: { browser: ClientBrowser; sessionId: string }, tool: string, args: unknown = null) =>
+    evaluateOn(
+      session.browser,
+      session.sessionId,
+      `(async () => { const bridge = ${BRIDGE}; return bridge === undefined ? null : await bridge.call(${JSON.stringify(tool)}, ${JSON.stringify(args)}); })()`,
+      tool,
+    );
 
   const close = async (key: string) => {
     const session = sessions.get(key);
@@ -187,34 +207,82 @@ const create = (deps: ClientSessionDeps) => {
     }
     const removed = await step("Page.removeScriptToEvaluateOnNewDocument", { identifier: identifier.data.identifier }, sessionId);
     if (removed.isErr()) return fail(removed.error);
-    return Result.ok({ browser, sessionId, idleMs: deps.idleMs(), timer: null });
+    return Result.ok({ browser, sessionId, idleMs: deps.idleMs(), timer: null, portal: null, viewing: "app" });
   };
 
-  /** Runs one bridge tool for the account, starting its client if needed, and restarts the idle timer. */
-  const call = (account: ClientAccount, tool: string, args?: unknown): Promise<Result<unknown, ClientBrowserError>> =>
+  /** Opens the developer portal in the client's browser, already logged in from the same profile, and installs its bridge. */
+  const openPortal = async (session: Session): Promise<Result<string, ClientBrowserError>> => {
+    if (session.portal !== null) return Result.ok(session.portal);
+    const step = async (method: string, params: Record<string, unknown>, sessionId?: string) => {
+      const sent = await session.browser.cdp.send(method, params, sessionId);
+      return sent.isErr() ? Result.err(fromCdp("launch", "The developer portal could not be opened.")(sent.error)) : sent;
+    };
+    const created = await step("Target.createTarget", { url: PortalBridge.url });
+    if (created.isErr()) return created;
+    const target = z.object({ targetId: z.string() }).safeParse(created.value);
+    if (!target.success) return Result.err(bridgeError("The browser did not open the developer portal."));
+    const attached = await step("Target.attachToTarget", { targetId: target.data.targetId, flatten: true });
+    if (attached.isErr()) return attached;
+    const attachment = z.object({ sessionId: z.string() }).safeParse(attached.value);
+    if (!attachment.success) return Result.err(bridgeError("The browser did not attach to the developer portal."));
+    const deadline = deps.now() + deps.readyTimeoutMs;
+    for (;;) {
+      const installed = await session.browser.cdp.send("Runtime.evaluate", { expression: PortalBridge.install, returnByValue: true }, attachment.data.sessionId);
+      const state = installed.isOk() ? z.object({ result: z.object({ value: portalReadySchema }) }).safeParse(installed.value) : null;
+      if (state?.success && state.data.result.value.ready) {
+        if (!state.data.result.value.loggedIn)
+          return Result.err(new ClientBrowserError({ reason: "login", message: "The developer portal opened logged out. Nothing was sent; try again, or log in to the account again from the dashboard." }));
+        session.portal = attachment.data.sessionId;
+        return Result.ok(attachment.data.sessionId);
+      }
+      if (deps.now() >= deadline)
+        return Result.err(
+          bridgeError(`The developer portal did not load within ${Math.round(deps.readyTimeoutMs / 1000)} seconds, or Discord changed it so the discord-mcp portal bridge no longer finds its HTTP module. Nothing was sent.`),
+        );
+      await deps.sleep(deps.pollMs);
+    }
+  };
+
+  /** The account's running client, started if needed. */
+  const ensure = async (account: ClientAccount): Promise<Result<Session, ClientBrowserError>> => {
+    const session = sessions.get(account.key);
+    if (session !== undefined && !session.browser.hasExited()) return Result.ok(session);
+    if (session !== undefined) await close(account.key);
+    const started = await start(account);
+    if (started.isOk()) sessions.set(account.key, started.value);
+    return started;
+  };
+  /** Restarts the idle timer, at least `holdMs` long, and remembers which page shows a prompt. */
+  const touch = (account: ClientAccount, session: Session, holdMs: number, surface: ClientSurface) => {
+    if (session.timer !== null) clearTimeout(session.timer);
+    if (holdMs > 0) session.viewing = surface;
+    session.timer = setTimeout(
+      () => void serial(account.key, () => (sessions.get(account.key) === session ? close(account.key) : Promise.resolve(Result.ok(undefined)))),
+      Math.max(session.idleMs, holdMs),
+    );
+    session.timer.unref?.();
+  };
+
+  /**
+   * Runs one bridge tool for the account, starting its client if needed, and
+   * restarts the idle timer. `portal` tools run in the developer portal's page.
+   */
+  const call = (account: ClientAccount, tool: string, args?: unknown, surface: ClientSurface = "app"): Promise<Result<unknown, ClientBrowserError>> =>
     serial(account.key, async () => {
-      let session = sessions.get(account.key);
-      if (session !== undefined && session.browser.hasExited()) {
-        await close(account.key);
-        session = undefined;
-      }
-      if (session === undefined) {
-        const started = await start(account);
-        if (started.isErr()) return started;
-        session = started.value;
-        sessions.set(account.key, session);
-      }
+      const ensured = await ensure(account);
+      if (ensured.isErr()) return ensured;
+      const session = ensured.value;
       if (session.timer !== null) clearTimeout(session.timer);
-      const answer = await evaluate(session, tool, args);
-      const current = session;
-      const holdMs = answer.isOk() && answer.value !== null ? answer.value.holdMs : 0;
-      current.timer = setTimeout(
-        () => void serial(account.key, () => (sessions.get(account.key) === current ? close(account.key) : Promise.resolve(Result.ok(undefined)))),
-        Math.max(current.idleMs, holdMs),
-      );
-      current.timer.unref?.();
+      let answer: Result<{ value: unknown; holdMs: number } | null, ClientBrowserError>;
+      if (surface === "portal") {
+        const portal = await openPortal(session);
+        answer = portal.isErr() ? portal : await evaluateOn(session.browser, portal.value, PortalBridge.callExpression(tool, args ?? null), tool);
+      } else answer = await evaluate(session, tool, args);
+      touch(account, session, answer.isOk() && answer.value !== null ? answer.value.holdMs : 0, surface);
       if (answer.isErr()) return answer;
-      return answer.value === null ? Result.err(bridgeError(`The discord-mcp bridge is not loaded in the Discord client, so "${tool}" did not run.`)) : Result.ok(answer.value.value);
+      return answer.value === null
+        ? Result.err(bridgeError(`The discord-mcp ${surface === "portal" ? "portal " : ""}bridge is not loaded, so "${tool}" did not run.`))
+        : Result.ok(answer.value.value);
     });
 
   /** Runs a bridge tool only if the account's client is already open, without starting one or extending its idle time. */
@@ -226,13 +294,24 @@ const create = (deps: ClientSessionDeps) => {
       return answer.isErr() ? answer : Result.ok(answer.value?.value ?? null);
     });
 
+  /** Runs a portal bridge tool only if the account's portal page is already open; null otherwise. */
+  const portalIfOpen = (key: string, tool: string, args?: unknown): Promise<Result<unknown, ClientBrowserError>> =>
+    serial(key, async () => {
+      const session = sessions.get(key);
+      if (session === undefined || session.browser.hasExited() || session.portal === null) return Result.ok(null);
+      const answer = await evaluateOn(session.browser, session.portal, PortalBridge.callExpression(tool, args ?? null), tool);
+      return answer.isErr() ? answer : Result.ok(answer.value?.value ?? null);
+    });
+
   /** The open, running client for a key, without starting one or touching its idle time. */
   const running = (key: string) => {
     const session = sessions.get(key);
     return session === undefined || session.browser.hasExited() ? null : session;
   };
+  /** The page the dashboard's view shows: the one that last showed a prompt. */
+  const viewed = (session: Session) => (session.viewing === "portal" && session.portal !== null ? session.portal : session.sessionId);
   const send = (session: Session, method: string, params: Record<string, unknown>) =>
-    session.browser.cdp.send(method, params, session.sessionId).then((sent) => (sent.isErr() ? Result.err(fromCdp("bridge", "The Discord client's page did not respond.")(sent.error)) : sent));
+    session.browser.cdp.send(method, params, viewed(session)).then((sent) => (sent.isErr() ? Result.err(fromCdp("bridge", "The Discord client's page did not respond.")(sent.error)) : sent));
 
   /** A JPEG of the open client's page, or null when it is not open. */
   const screenshot = async (key: string): Promise<Result<Uint8Array | null, ClientBrowserError>> => {
@@ -273,7 +352,7 @@ const create = (deps: ClientSessionDeps) => {
       return closed.isErr() ? closed : forgotten;
     });
 
-  return { call, callIfOpen, screenshot, input, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
+  return { call, callIfOpen, portalIfOpen, screenshot, input, close: (key: string) => serial(key, () => close(key)), forget, open: (key: string) => sessions.has(key) } as const;
 };
 
 export type ClientSession = ReturnType<typeof create>;

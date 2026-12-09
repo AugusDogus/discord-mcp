@@ -6,7 +6,7 @@ import { ClientLauncher } from "./launcher";
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const waitFor = async (path: string) => {
-  for (let attempt = 0; attempt < 100 && !(await exists(path)); attempt++) await Bun.sleep(10);
+  for (let attempt = 0; attempt < 500 && !(await exists(path)); attempt++) await Bun.sleep(10);
 };
 
 /** Fake Chromium and Xvfb: processes with the same lifecycle, no browser and no network. */

@@ -40,6 +40,7 @@ const load = async (account: DiscordAccountKey) => {
       credentials: credentials.value,
       // Every request and gateway session is the Discord client's own.
       rest: DiscordRuntime.clientRest(account, client),
+      portalRest: DiscordRuntime.clientRest(account, client.portal),
       sessions: ClientBrowserRuntime.presence().provider(client),
       rejected: () => DiscordAccountStore.markRejected(getDb(), account),
       client,

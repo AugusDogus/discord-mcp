@@ -33,7 +33,13 @@ const session = (): ClientSession => {
 
 /** A per-account client for DiscordService, or undefined when the client browser is off. */
 const forAccount = (accountId: string, token: string, userId: string) =>
-  enabled() ? { call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args) } : undefined;
+  enabled()
+    ? {
+        call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args),
+        /** The same browser's developer portal page, for application tools. */
+        portal: { call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args, "portal") },
+      }
+    : undefined;
 
 /** Interactions and "show me online" through each account's client; online lasts three minutes after a write. */
 const presence = (): ClientPresence => {
@@ -72,7 +78,12 @@ const prompts = async (accountId: string): Promise<Result<readonly string[] | nu
   const answer = await ifOpen(accountId, "prompts");
   if (answer.isErr() || answer.value === null) return answer.isErr() ? answer : Result.ok(null);
   const parsed = promptsSchema.safeParse(answer.value);
-  return parsed.success ? Result.ok(parsed.data.open) : Result.err({ message: "The Discord client reported its prompts in an unexpected shape. Update the discord-mcp bridge." });
+  if (!parsed.success) return Result.err({ message: "The Discord client reported its prompts in an unexpected shape. Update the discord-mcp bridge." });
+  // The developer portal's page, if open, can show its own prompts.
+  const global: ClientGlobal = globalThis;
+  const portal = global[key] === undefined ? Result.ok(null) : await global[key].portalIfOpen(accountId, "prompts");
+  const portalPrompts = portal.isOk() ? promptsSchema.safeParse(portal.value) : null;
+  return Result.ok([...parsed.data.open, ...(portalPrompts?.success ? portalPrompts.data.open : [])]);
 };
 /** A JPEG of an open client's page, or null when it is closed. */
 const screenshot = (accountId: string) => {

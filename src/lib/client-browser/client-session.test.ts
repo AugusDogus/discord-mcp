@@ -10,7 +10,7 @@ const account = { key: "account-1", token, userId: "123" };
 const answer = (value: unknown) => JSON.stringify({ ok: true, value });
 
 /** A fake browser whose bridge answers `ready` after `readyAfter` polls. */
-const harness = (options: { readyAfter?: number; userId?: string; invisible?: boolean; tools?: Record<string, string> } = {}) => {
+const harness = (options: { readyAfter?: number; userId?: string; invisible?: boolean; tools?: Record<string, string>; portal?: Record<string, string> } = {}) => {
   const calls: { method: string; params: Record<string, unknown>; sessionId?: string }[] = [];
   const listeners = new Map<string, CdpListener>();
   const forgotten: string[] = [];
@@ -38,9 +38,9 @@ const harness = (options: { readyAfter?: number; userId?: string; invisible?: bo
           calls.push({ method, params, ...(sessionId === undefined ? {} : { sessionId }) });
           switch (method) {
             case "Target.createTarget":
-              return Result.ok({ targetId: "target-1" });
+              return Result.ok({ targetId: String(params.url).includes("/developers/") ? "target-2" : "target-1" });
             case "Target.attachToTarget":
-              return Result.ok({ sessionId: "session-1" });
+              return Result.ok({ sessionId: params.targetId === "target-2" ? "session-2" : "session-1" });
             case "Browser.getVersion":
               return Result.ok({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/142.0.0.0 Safari/537.36" });
             case "Page.addScriptToEvaluateOnNewDocument":
@@ -49,6 +49,11 @@ const harness = (options: { readyAfter?: number; userId?: string; invisible?: bo
               return Result.ok({ data: Buffer.from("jpeg-bytes").toString("base64") });
             case "Runtime.evaluate": {
               const expression = String(params.expression);
+              if (sessionId === "session-2") {
+                if (expression.includes("rspackChunkdiscord_developers")) return Result.ok({ result: { value: { ready: true, loggedIn: true } } });
+                const tool = Object.entries(options.portal ?? {}).find(([name]) => expression.includes(`call("${name}",`));
+                return tool ? Result.ok({ result: { value: tool[1] } }) : Result.err(new CdpError({ method, message: "unexpected" }));
+              }
               if (expression.includes('call("ready",')) {
                 readyPolls++;
                 const ready = answer({ userId: options.userId ?? "123", invisible: options.invisible ?? true });
@@ -236,5 +241,22 @@ test("the view of an open client is a JPEG screenshot, and input reaches its pag
     { method: "Input.dispatchKeyEvent", params: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, sessionId: "session-1" },
     { method: "Input.dispatchKeyEvent", params: { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, sessionId: "session-1" },
   ]);
+  await h.session.close(account.key);
+});
+test("portal tools open the developer portal once in the same browser and run there; a prompt there moves the view to it", async () => {
+  const h = harness({
+    tools: { listGuilds: answer([]) },
+    portal: { request: JSON.stringify({ ok: true, value: { kind: "verification", verification: "captcha" }, holdMs: 120 }) },
+  });
+  const args = { method: "GET", path: "/applications" };
+  expect((await h.session.call(account, "request", args, "portal")).unwrap()).toEqual({ kind: "verification", verification: "captcha" });
+  expect((await h.session.call(account, "request", args, "portal")).isOk()).toBe(true);
+  expect(h.calls.filter((call) => call.method === "Target.createTarget").map((call) => call.params.url)).toEqual([
+    "about:blank",
+    "https://discord.com/developers/applications",
+  ]);
+  await h.session.screenshot(account.key);
+  expect(h.calls.filter((call) => call.method === "Page.captureScreenshot").map((call) => call.sessionId)).toEqual(["session-2"]);
+  expect((await h.session.portalIfOpen(account.key, "request", args)).unwrap()).toEqual({ kind: "verification", verification: "captcha" });
   await h.session.close(account.key);
 });
