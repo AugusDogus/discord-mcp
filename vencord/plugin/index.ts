@@ -128,6 +128,13 @@ const tools: Record<string, (args: unknown) => unknown> = {
             permissions: PermissionStore.getGuildPermissions(guild).toString(),
         })),
     request,
+    /** The logged-in user from the client's memory, shaped like `/users/@me`; no request. */
+    currentUser: () => {
+        const user = UserStore.getCurrentUser();
+        return user === undefined || user === null
+            ? null
+            : { id: user.id, username: user.username, global_name: user.globalName ?? null, discriminator: user.discriminator, avatar: user.avatar ?? null };
+    },
     /** This connection's gateway session, for interactions. */
     session: () => ({ sessionId: AuthenticationStore.getSessionId() ?? null }),
     /** Online for an agent's write ("show me online"), or back to invisible. The saved status still applies when online. */

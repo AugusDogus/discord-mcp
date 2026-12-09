@@ -3,7 +3,7 @@ import { Result } from "better-result";
 import { discordAccount } from "@/lib/db/app-schema";
 import { keySlot, oauthClient, oauthGrant, userKey } from "@/lib/db/vault-schema";
 import { VaultTesting, type TestDatabase } from "@/lib/vault/testing";
-import { DiscordAccountStore, type DiscordAccountKey } from "./account-store";
+import { DiscordAccountStore, type DiscordAccountKey, type DiscordCredentials } from "./account-store";
 import { DiscordAccountLease } from "./account-lease";
 import { DiscordLogout } from "./logout";
 import { DiscordRest } from "./rest";
@@ -60,7 +60,7 @@ const setup = async (response: () => Response) => {
       stopped.push(key.accountId);
     },
     now: () => 1_000,
-    rest: (key: DiscordAccountKey, token: string) =>
+    rest: (key: DiscordAccountKey, { token }: DiscordCredentials) =>
       DiscordRest.create(token, {
         fetch: async (url, init) => {
           expect(stopped).toContain(key.accountId);
@@ -82,7 +82,8 @@ test("logging out one account signs it out of Discord, then removes only its row
   const h = await setup(() => new Response(null, { status: 204 }));
   expect((await DiscordLogout.run(h.deps, keyOf(h.first))).isOk()).toBe(true);
   expect(h.calls).toEqual([{ url: "https://discord.com/api/v9/auth/logout", method: "POST" }]);
-  expect(h.stopped).toEqual([h.first.id]);
+  // Stopped before the remote logout, and again after it (logging out through the client restarts it).
+  expect(h.stopped).toEqual([h.first.id, h.first.id]);
   expect((await database.db.select({ id: discordAccount.id }).from(discordAccount)).map((row) => row.id).sort()).toEqual(
     [h.second.id, h.foreign.id].sort(),
   );
@@ -121,7 +122,7 @@ test("an already rejected token still permits local logout; a remote outage pres
   expect((await grants()).every((grant) => grant.revokedAt === null)).toBe(true);
   const rejected = {
     ...h.deps,
-    rest: (_: DiscordAccountKey, token: string) =>
+    rest: (_: DiscordAccountKey, { token }: DiscordCredentials) =>
       DiscordRest.create(token, {
         fetch: async () => new Response(null, { status: 401 }),
         rejected: async () => Result.ok(null),

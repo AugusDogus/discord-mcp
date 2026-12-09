@@ -1,4 +1,5 @@
 import { Result } from "better-result";
+import { z } from "zod";
 import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { ClientTransport, type ClientCaller } from "@/lib/client-browser/client-transport";
 import { getDb } from "@/lib/db/client";
@@ -6,7 +7,7 @@ import { DiscordAccountLease } from "./account-lease";
 import { DiscordAccountEndpoint } from "./account-endpoint";
 import { DiscordLogout } from "./logout";
 import { RequestGuard } from "@/lib/http/request-guard";
-import { DiscordAccountStore, type DiscordAccountKey } from "./account-store";
+import { DiscordAccountStore, type DiscordAccountKey, type DiscordCredentials } from "./account-store";
 import { DiscordAccountHealth, type AccountHealth } from "./account-health";
 import { AttachmentUploads } from "./attachment-uploads";
 import { SecretPickups } from "./secret-pickups";
@@ -60,11 +61,23 @@ const rest = (account: DiscordAccountKey, token: string) =>
 /** Requests through the account's Discord client (DISCORD_MCP_CLIENT=vencord). */
 const clientRest = (account: DiscordAccountKey, client: ClientCaller) =>
   DiscordRest.over(ClientTransport.create(client), { rejected: rejectedFor(account) });
+/**
+ * The account's user for health checks. With the Discord client, only an
+ * open client is asked (from its own memory, no request); a closed one is not
+ * started just to check.
+ */
+const currentUser = async (account: DiscordAccountKey, credentials: DiscordCredentials) => {
+  if (!ClientBrowserRuntime.enabled())
+    return rest(account, credentials.token).request("check the Discord login", "/users/@me", z.unknown());
+  const answer = await ClientBrowserRuntime.ifOpen(account.accountId, "currentUser");
+  if (answer.isErr()) return Result.err(DiscordRest.error("check the Discord login", null, answer.error.message));
+  return answer.value === null ? null : Result.ok(answer.value);
+};
 const checkHealth = (account: DiscordAccountKey) =>
   DiscordAccountHealth.check(
     {
       credentials: (id) => DiscordAccountStore.credentials(getDb(), id),
-      rest,
+      currentUser,
       verified: (id, user) => DiscordAccountStore.markVerified(getDb(), id, user),
       now: Date.now,
     },
@@ -105,7 +118,11 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
             {
               db: getDb(),
               credentials: (id) => DiscordAccountStore.credentials(getDb(), id),
-              rest,
+              // With the Discord client, the logout request is the client's own.
+              rest: (id, credentials) => {
+                const client = ClientBrowserRuntime.forAccount(id.accountId, credentials.token, credentials.record.user.id);
+                return client === undefined ? rest(id, credentials.token) : clientRest(id, client);
+              },
               stop: (id) => {
                 sessions().stop(id.accountId);
                 ClientBrowserRuntime.stop(id.accountId);

@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import { ClientPresence } from "./client-presence";
 import { ClientSession } from "./client-session";
 import { ClientLauncher } from "./launcher";
@@ -58,4 +59,10 @@ const stop = (accountId: string) => {
 /** Where the login browser should leave its profile for this account's client, or null when the client browser is off. */
 const handoffDir = (accountId: string) => (enabled() ? ClientLauncher.handoffDir(ClientLauncher.profileRoot(process.env), accountId) : null);
 
-export const ClientBrowserRuntime = { enabled, forAccount, presence, stop, handoffDir } as const;
+/** Runs a bridge tool on the account's client only if it is already open (null otherwise); never starts one. */
+const ifOpen = (accountId: string, tool: string, args?: unknown) => {
+  const global: ClientGlobal = globalThis;
+  return global[key] === undefined ? Promise.resolve(Result.ok(null)) : global[key].callIfOpen(accountId, tool, args);
+};
+
+export const ClientBrowserRuntime = { enabled, forAccount, presence, ifOpen, stop, handoffDir } as const;

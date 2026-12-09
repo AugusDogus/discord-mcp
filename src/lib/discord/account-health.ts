@@ -1,8 +1,7 @@
 import { Result } from "better-result";
-import { z } from "zod";
 import type { DiscordAccountKey, DiscordAccountRecord, DiscordAccountReadError, DiscordCredentials } from "./account-store";
+import type { DiscordApiError } from "./rest";
 import { DiscordUser } from "./user";
-import { DiscordRest } from "./rest";
 
 /**
  * One stored account's login state. `login` means the account has to be
@@ -19,7 +18,8 @@ export type AccountHealth =
     };
 export type AccountHealthDeps = {
   readonly credentials: (key: DiscordAccountKey) => Promise<Result<DiscordCredentials | null, DiscordAccountReadError>>;
-  readonly rest: (key: DiscordAccountKey, token: string) => DiscordRest;
+  /** The account's current Discord user (as the API returns it), or null when it cannot be checked without starting something. */
+  readonly currentUser: (key: DiscordAccountKey, credentials: DiscordCredentials) => Promise<Result<unknown, DiscordApiError> | null>;
   readonly verified: (key: DiscordAccountKey, user: DiscordUser) => Promise<Result<unknown, { readonly message: string }>>;
   readonly now: () => number;
 };
@@ -32,11 +32,18 @@ const check = async (
   if (loaded.isErr())
     return loaded.error._tag === "DiscordAccountUnreadableError" ? Result.ok({ kind: "login", account: null }) : loaded;
   if (loaded.value === null) return Result.ok({ kind: "login", account: null });
-  const { record, token } = loaded.value;
+  const { record } = loaded.value;
   if (record.status === "rejected") return Result.ok({ kind: "login", account: record });
   if (record.lastVerifiedAt !== null && deps.now() - record.lastVerifiedAt.getTime() < 60_000)
     return Result.ok({ kind: "connected", account: record, health: "verified" });
-  const response = await deps.rest(key, token).request("check the Discord login", "/users/@me", z.unknown());
+  const response = await deps.currentUser(key, loaded.value);
+  if (response === null)
+    return Result.ok({
+      kind: "connected",
+      account: record,
+      health: "unknown",
+      message: "Not checked now: the account's Discord client is closed. It is checked the next time an agent uses this account.",
+    });
   if (response.isErr())
     return response.error.status === 401
       ? Result.ok({ kind: "login", account: { ...record, status: "rejected" } })

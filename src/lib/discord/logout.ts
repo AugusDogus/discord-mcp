@@ -11,7 +11,8 @@ export class DiscordLogoutError extends TaggedError("DiscordLogoutError")<{ stat
 export type DiscordLogoutDeps = {
   readonly db: Database;
   readonly credentials: (key: DiscordAccountKey) => Promise<Result<DiscordCredentials | null, DiscordAccountReadError>>;
-  readonly rest: (key: DiscordAccountKey, token: string) => DiscordRest;
+  readonly rest: (key: DiscordAccountKey, credentials: DiscordCredentials) => DiscordRest;
+  /** Ends the account's sessions and client, and deletes its client profile. */
   readonly stop: (key: DiscordAccountKey) => void;
   readonly now: () => number;
 };
@@ -36,7 +37,7 @@ const run = async (deps: DiscordLogoutDeps, key: DiscordAccountKey): Promise<Res
     );
   if (loaded.isOk() && loaded.value !== null) {
     const response = await deps
-      .rest(key, loaded.value.token)
+      .rest(key, loaded.value)
       .request("log out of Discord", "/auth/logout", z.null(), {
         method: "POST",
         body: { provider: null, voip_provider: null },
@@ -49,6 +50,8 @@ const run = async (deps: DiscordLogoutDeps, key: DiscordAccountKey): Promise<Res
         }),
       );
   }
+  // Logging out through the Discord client starts it again; end it and its profile too.
+  deps.stop(key);
   const now = deps.now();
   const { db } = deps;
   return Result.tryPromise({
