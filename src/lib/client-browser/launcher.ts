@@ -178,7 +178,8 @@ const create = (config: Config): ClientLauncher => ({
         // Xvfb lives only as long as this browser.
         if (screen !== undefined) void chromium.exited.then(() => stop(screen, config.stopTimeoutMs));
         return {
-          cdp: Cdp.create(toBrowser, fromBrowser),
+          // Long enough for the client to upload a large attachment.
+          cdp: Cdp.create(toBrowser, fromBrowser, 180_000),
           hasExited: chromium.done,
           close: () =>
             Result.tryPromise({
