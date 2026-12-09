@@ -813,7 +813,7 @@ describe("Discord account choice", () => {
       {
         db: h.ctx.db,
         credentials: (key) => DiscordAccountStore.credentialsWith(h.ctx.db, h.ctx.vault, key),
-        rest: (_, token) => DiscordRest.create(token, { fetch: async () => new Response(null, { status: 204 }), rejected: async () => Result.ok(null) }),
+        rest: (_, { token }) => DiscordRest.create(token, { fetch: async () => new Response(null, { status: 204 }), rejected: async () => Result.ok(null) }),
         stop: () => {},
         now: h.clock.now,
       },
