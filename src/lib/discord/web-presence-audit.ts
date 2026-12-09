@@ -2,6 +2,7 @@ import { Result } from "better-result";
 import { DiscordGuildWebPresence } from "./guild-web-presence";
 import { DiscordGuilds, type GuildSummary } from "./guilds";
 import type { DiscordRest } from "./rest";
+import type { DiscordMemory } from "./memory";
 import { DiscordUserWebPresence } from "./user-web-presence";
 
 type Counts = ReturnType<typeof DiscordGuildWebPresence.counts>;
@@ -38,15 +39,15 @@ const enabled = (state: AuditedWebPresence, feature: "channelSummaries" | "chann
 };
 
 /**
- * Read-only: lists guilds, reads the member setting, and reads Web Presence
- * settings only where the Discord client would (Discoverable, Manage Server),
- * one request each.
+ * Read-only: guilds and the member setting come from the client's memory, and
+ * Web Presence settings are read only where the Discord client would
+ * (Discoverable, Manage Server), one request each.
  * Per-guild failures are reported in place so one guild cannot hide the rest.
  */
-const run = async (rest: DiscordRest, userId: string) => {
-  const guilds = await DiscordGuilds.list(rest);
+const run = async (rest: DiscordRest, memory: DiscordMemory, userId: string) => {
+  const guilds = await memory.guilds("audit Web Presence");
   if (guilds.isErr()) return guilds;
-  const member = await DiscordUserWebPresence.get(rest);
+  const member = await DiscordUserWebPresence.get(memory);
   // A rejected login fails every later request; report it once instead of per guild.
   if (member.isErr() && member.error.status === 401) return member;
   const audited: AuditedGuild[] = [];

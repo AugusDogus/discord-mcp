@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import { z } from "zod";
-import { PreloadedUserSettings } from "discord-protos";
 import { AttachmentUploads } from "@/lib/discord/attachment-uploads";
 import { message, serviceHarness } from "@/lib/discord/testing/fake-service";
 import type { McpScope } from "@/lib/oauth/scopes";
@@ -331,13 +330,11 @@ test("Web Presence setters default to a dry run over HTTP: confirm is optional a
   expect(tools.find((tool) => tool.name === "discord_set_guild_web_presence")?.inputSchema.required).toEqual(["guildId"]);
   expect(tools.find((tool) => tool.name === "discord_set_user_web_presence_setting")?.inputSchema.required).toEqual(["showMessageContent"]);
   const content = { enabled: true, channels: [{ channel_id: "10", eligible: true, included: true }] };
-  const settings = PreloadedUserSettings.toBase64(PreloadedUserSettings.create({ versions: { dataVersion: 1 } }));
-  const h = serviceHarness([
-    [{ id: "123", name: "Test", permissions: "32", features: ["DISCOVERABLE"] }],
-    { channel_summaries: content, channel_messages: content },
-    [{ id: "10", type: 0, name: "general" }],
-    { settings },
-  ]);
+  const h = serviceHarness([{ channel_summaries: content, channel_messages: content }], false, {
+    listGuilds: [{ id: "123", name: "Test", permissions: "32", features: ["DISCOVERABLE"] }],
+    guildChannels: [{ id: "10", type: 0, name: "general" }],
+    settings: { dataVersion: 1, folders: [], swpOptedOut: null },
+  });
   const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service) };
   for (const [name, args] of [
     ["discord_set_guild_web_presence", requests.discord_set_guild_web_presence],
@@ -347,7 +344,7 @@ test("Web Presence setters default to a dry run over HTTP: confirm is optional a
     expect(called.isError).toBeUndefined();
     expect(JSON.parse(called.content[0]?.text ?? "")).toMatchObject({ result: "dry_run" });
   }
-  expect(h.calls.map((item) => item.method)).toEqual(["GET", "GET", "GET", "GET"]);
+  expect(h.calls.map((item) => item.method)).toEqual(["GET"]);
 });
 test("discord_list_guilds filters to administrable guilds over HTTP", async () => {
   const h = serviceHarness([], false, { listGuilds: [{ id: "1", name: "Admin", permissions: "8" }, { id: "2", name: "Member", permissions: "0" }] });

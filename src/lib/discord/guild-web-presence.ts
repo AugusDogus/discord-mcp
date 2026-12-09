@@ -1,6 +1,7 @@
 import { Result } from "better-result";
 import { z } from "zod";
 import { DiscordApiSchema as Api } from "./api-schema";
+import type { DiscordMemory } from "./memory";
 import { DiscordRest, type DiscordApiError } from "./rest";
 
 /**
@@ -86,22 +87,23 @@ const fetchContent = async (rest: DiscordRest, guildId: string) => {
   );
   return content.isErr() ? Result.err(explain(guildId, content.error, false)) : content;
 };
-const channelNames = async (rest: DiscordRest, guildId: string) => {
-  const channels = await rest.request("list guild channels", `/guilds/${guildId}/channels`, z.array(Api.channel));
+/** Channel names from the client's memory; the settings page shows them without a request. */
+const channelNames = async (memory: DiscordMemory, guildId: string) => {
+  const channels = await memory.guildChannels("name Web Presence channels", guildId);
   if (channels.isErr()) return channels;
   return Result.ok(new Map(channels.value.map((channel) => [channel.id, channel.name ?? null])));
 };
 
 /** Current settings with channel names, plus the raw content a change is planned against. */
-const read = async (rest: DiscordRest, guildId: string) => {
+const read = async (rest: DiscordRest, memory: DiscordMemory, guildId: string) => {
   const content = await fetchContent(rest, guildId);
   if (content.isErr()) return content;
-  const names = await channelNames(rest, guildId);
+  const names = await channelNames(memory, guildId);
   if (names.isErr()) return names;
   return Result.ok({ content: content.value, names: names.value });
 };
-const get = async (rest: DiscordRest, guildId: string) => {
-  const current = await read(rest, guildId);
+const get = async (rest: DiscordRest, memory: DiscordMemory, guildId: string) => {
+  const current = await read(rest, memory, guildId);
   return current.isErr() ? current : Result.ok(serialize(guildId, current.value.content, current.value.names));
 };
 

@@ -1,29 +1,10 @@
 import { Result } from "better-result";
 import { z } from "zod";
 import { DiscordApiSchema } from "./api-schema";
+import type { DiscordMemory } from "./memory";
 import { DiscordRest } from "./rest";
 
 export type DiscordGuild = z.infer<typeof DiscordApiSchema.guild>;
-
-const list = async (rest: DiscordRest) => {
-  const guilds: DiscordGuild[] = [];
-  const seen = new Set<string>();
-  let after: string | undefined;
-  for (;;) {
-    const query = new URLSearchParams({ limit: "200" });
-    if (after) query.set("after", after);
-    const page = await rest.request("list guilds", "/users/@me/guilds", z.array(DiscordApiSchema.guild), { query });
-    if (page.isErr()) return Result.err(page.error);
-    if (page.value.some((guild) => seen.has(guild.id)))
-      return Result.err(DiscordRest.error("list guilds", null, "Discord repeated a guild page. Try again later."));
-    for (const guild of page.value) {
-      seen.add(guild.id);
-      guilds.push(guild);
-    }
-    if (page.value.length < 200) return Result.ok(guilds);
-    after = page.value.at(-1)?.id;
-  }
-};
 
 const ADMINISTRATOR = 1n << 3n;
 const MANAGE_GUILD = 1n << 5n;
@@ -92,8 +73,8 @@ export type GuildSummary = ReturnType<typeof summarize>;
  * further request, when the client would not show its Web Presence settings:
  * the account is not in it, it is not Discoverable, or it lacks Manage Server.
  */
-const webPresenceTarget = async (rest: DiscordRest, guildId: string, userId: string, operation: string) => {
-  const guilds = await list(rest);
+const webPresenceTarget = async (memory: DiscordMemory, guildId: string, userId: string, operation: string) => {
+  const guilds = await memory.guilds(operation);
   if (guilds.isErr()) return guilds;
   const found = guilds.value.find((guild) => guild.id === guildId);
   const refuse = (reason: string) =>
@@ -107,4 +88,4 @@ const webPresenceTarget = async (rest: DiscordRest, guildId: string, userId: str
   return Result.ok(guild);
 };
 
-export const DiscordGuilds = { list, access, webFeatures, summarize, webPresenceTarget } as const;
+export const DiscordGuilds = { access, webFeatures, summarize, webPresenceTarget } as const;
