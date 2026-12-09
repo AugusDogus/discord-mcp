@@ -189,7 +189,7 @@ const create = (deps: ClientSessionDeps) => {
               new ClientBrowserError({
                 reason: "presence",
                 message:
-                  "The Discord client connected but could not be kept invisible, so it was closed at once and this tool sent nothing. The account may have shown its saved status briefly. Discord probably changed its client: update the pinned Vencord commit and the discord-mcp bridge patches, or unset DISCORD_MCP_CLIENT.",
+                  "The Discord client connected but could not be kept invisible, so it was closed at once and this tool sent nothing. The account may have shown its saved status briefly. Discord probably changed its client: update the pinned Vencord commit and the discord-mcp bridge patches.",
               }),
             );
           break;

@@ -57,9 +57,15 @@ Compose sets `shm_size: 1gb`; a manual Docker run or Unraid needs `--shm-size=1g
 
 Opening an unpaired dashboard automatically launches one Chromium on `https://discord.com/login`, in the same light or dark scheme as the page. No remote debugging port is opened and no captcha avoidance flags are added. One signed-in user owns the browser at a time. nginx checks the app session and ownership before serving stream files or upgrading its WebSocket. The desktop has file transfers, terminals, command execution, sharing, audio and printing disabled; clipboard access is input only.
 
-The browser closes after successful token verification and sealing, cancellation, an error, or 15 minutes. Its profile and the per-launch extension secret live under `/dev/shm/discord-mcp-browser`, are removed after closing, and are cleared at container startup. Only the sealed token and minimal account profile are persisted in the existing database. If profile cleanup fails, new browsers stay blocked until cleanup succeeds or the container restarts.
+The browser closes after the token is sealed, cancellation, an error, or 15 minutes. Its profile and the per-launch extension secret live under `/dev/shm/discord-mcp-browser`, are removed after closing, and are cleared at container startup. Only the sealed token and minimal account profile are persisted in the existing database. If profile cleanup fails, new browsers stay blocked until cleanup succeeds or the container restarts.
 
 The extension reports directly to Next on `127.0.0.1:3100`; nginx refuses that internal report path. Keep Next and all Selkies ports private. Publish only nginx's port 3000 on the host's loopback as shown above.
+
+## Discord client
+
+Every tool runs in the account's own Discord web client: a Chromium with Vencord and the discord-mcp bridge, built into the image, on a private virtual display that nothing streams. It starts on an agent's first call (a few seconds), stays invisible, and closes after a few idle minutes. Expect a few hundred MB of RAM per account while its client is open, and about 150 MB of `/dev/shm` per account for its kept profile; raise `shm_size` (Compose) or `--shm-size` (Unraid) above 1 GB if you log in several accounts. A successful QR login's browser becomes that account's client profile. Container restarts clear the profiles; the next call logs the client in again from the stored token.
+
+When Discord asks the client for a captcha or two-factor code, the account on the dashboard shows the client live: answer it there by clicking and typing. See [Agents](agents.md#developer-portal-roles-captchas-and-two-factor).
 
 ## Settings
 
