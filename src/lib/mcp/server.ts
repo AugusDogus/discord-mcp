@@ -13,8 +13,8 @@ export type { DiscordMcpContext, DiscordToolRegistrar } from "./context";
 const instructions = [
   "discord-mcp acts as the user's own Discord account: the one chosen when this connection was approved.",
   "Call get_status first. If the account is not logged in, ask the user to log in from the discord-mcp dashboard.",
-  "Use these tools instead of a browser for Discord work: the developer portal (applications, OAuth2 redirects, icons, bot profile, client secrets and bot tokens), adding bots to servers or approving OAuth2 sign-ins, server roles and permissions, and searching a whole server. Only creating a new application needs the user, because Discord shows a captcha.",
-  "When a call fails asking for two-factor verification, retry it with mfa: { ticket, type, code }. For SMS, call discord_send_mfa_sms with the ticket first.",
+  "Use these tools instead of a browser for Discord work: the developer portal (applications, OAuth2 redirects, icons, bot profile, client secrets and bot tokens), adding bots to servers or approving OAuth2 sign-ins, server roles and permissions, and searching a whole server.",
+  "Every tool runs in the user's own Discord client. When a call says Discord asked for a captcha or two-factor code, ask the user to answer it on the discord-mcp dashboard; the client then finishes the action itself. Check the result before repeating a write, or it may happen twice.",
 ].join("\n");
 
 const registrars: readonly DiscordToolRegistrar[] = [

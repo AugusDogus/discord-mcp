@@ -3,7 +3,6 @@ import type { DiscordMcpContext } from "./context";
 import { ToolScope } from "./scopes";
 import { ToolRunner } from "./tool-runner";
 import * as z from "zod/v4";
-import { DiscordMfa } from "@/lib/discord/mfa";
 import { DiscordPermissions } from "@/lib/discord/permissions";
 import { snowflake, confirm, readAnnotations, writeAnnotations, destructiveAnnotations } from "./tool-schema";
 
@@ -134,15 +133,14 @@ export function registerGuildsTools(server: McpServer, ctx: DiscordMcpContext): 
         grant: z.array(DiscordPermissions.name).optional(),
         revoke: z.array(DiscordPermissions.name).optional(),
         confirm,
-        mfa: DiscordMfa.input.optional(),
       }),
       annotations: { ...writeAnnotations, idempotentHint: true },
     },
-    async ({ guildId, roleId, confirm: confirmed, mfa, ...change }) =>
+    async ({ guildId, roleId, confirm: confirmed, ...change }) =>
       ToolRunner.run(
         ctx,
         ToolScope.write,
-        async (discord) => await discord.updateGuildRole(guildId, roleId, change, confirmed, mfa),
+        async (discord) => await discord.updateGuildRole(guildId, roleId, change, confirmed),
       ),
   );
 }

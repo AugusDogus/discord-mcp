@@ -9,7 +9,7 @@ import { DiscordGuildWebPresence, type WebPresenceChange } from "./guild-web-pre
 import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
 import type { DiscordMemory } from "./memory";
-import { DiscordMfa, type MfaInput } from "./mfa";
+import type { MfaInput } from "./mfa";
 import { DiscordPoll, type PollInput } from "./poll";
 import type { SessionProvider } from "./presence";
 import { DiscordRest, type DiscordApiError } from "./rest";
@@ -461,7 +461,11 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
         ),
       );
     },
-    sendMfaSms: (ticket: string) => DiscordMfa.sendSms(rest, ticket),
+    createApplication: async (name: string, confirm: boolean) => {
+      const denied = confirmed(confirm, "create application");
+      if (denied) return denied;
+      return applications.create(name);
+    },
     listGuildRoles: (guildId: string) => DiscordRoles.list(memory, guildId),
     updateGuildRole: async (guildId: string, roleId: string, change: RoleUpdate, confirm: boolean, mfa?: MfaInput) => {
       const denied = confirmed(confirm, "update guild role");
