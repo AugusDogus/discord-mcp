@@ -1,6 +1,7 @@
 import { Result } from "better-result";
 import { PreloadedUserSettings } from "discord-protos";
 import { z } from "zod";
+import type { DiscordMemory } from "./memory";
 import { DiscordRest } from "./rest";
 
 /**
@@ -11,13 +12,14 @@ import { DiscordRest } from "./rest";
  *
  * Unset means Discord's default applies. The client learns that default and
  * whether the switch is locked (teen accounts) only from the gateway READY
- * payload (`swp_message_promotion_default_opted_out`, `..._locked`), which
- * this REST-only read does not open.
+ * payload (`swp_message_promotion_default_opted_out`, `..._locked`). The value
+ * is read from the client's memory; a change is saved as the client saves
+ * settings: a PATCH carrying only the changed field.
  */
 const PATH = "/users/@me/settings-proto/1";
 const responseSchema = z.object({ settings: z.string(), out_of_date: z.boolean().optional() });
 const DEFAULT_NOTE =
-  "Never changed on this account, so Discord's default applies: off in the EU, UK, Canada, Brazil, Australia and South Korea, on elsewhere, and always off for teen accounts. discord-mcp reads settings over REST and cannot see which default Discord applies to this account.";
+  "Never changed on this account, so Discord's default applies: off in the EU, UK, Canada, Brazil, Australia and South Korea, on elsewhere, and always off for teen accounts. discord-mcp does not read which default Discord applies to this account.";
 const EXPLICIT_NOTE =
   "Covers Channel Messages in every Discoverable server; Channel Summaries are controlled by server admins. Discord keeps this off for teen accounts regardless of the saved value.";
 
@@ -41,13 +43,12 @@ const serialize = (optedOut: boolean | null) =>
     : { source: "explicit" as const, showMessageContent: !optedOut, note: EXPLICIT_NOTE };
 export type UserWebPresenceSetting = ReturnType<typeof serialize>;
 
-const read = async (rest: DiscordRest) => {
-  const operation = "read Discoverable message setting";
-  const response = await rest.request(operation, PATH, responseSchema);
-  return response.isErr() ? response : decode(operation, response.value.settings);
+const read = async (memory: DiscordMemory) => {
+  const settings = await memory.settings("read Discoverable message setting");
+  return settings.isErr() ? settings : Result.ok({ dataVersion: settings.value.dataVersion, optedOut: settings.value.swpOptedOut });
 };
-const get = async (rest: DiscordRest) => {
-  const current = await read(rest);
+const get = async (memory: DiscordMemory) => {
+  const current = await read(memory);
   return current.isErr() ? current : Result.ok(serialize(current.value.optedOut));
 };
 
@@ -57,15 +58,12 @@ const encodePatch = (show: boolean) =>
     PreloadedUserSettings.create({ privacy: { swpMessagePromotionOptedOut: { value: !show } } }),
   );
 
-/**
- * Writes the switch with the read's data version, as the client does, so a
- * concurrent change from another client is reported instead of overwritten.
- */
-const write = async (rest: DiscordRest, show: boolean, dataVersion: number) => {
+/** Saves the switch as the client saves a settings change (it sends a data version only for offline edits). */
+const write = async (rest: DiscordRest, show: boolean) => {
   const operation = "update Discoverable message setting";
   const updated = await rest.request(operation, PATH, responseSchema, {
     method: "PATCH",
-    body: { settings: encodePatch(show), required_data_version: dataVersion },
+    body: { settings: encodePatch(show) },
   });
   if (updated.isErr()) return updated;
   if (updated.value.out_of_date)

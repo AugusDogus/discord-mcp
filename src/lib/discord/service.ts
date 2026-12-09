@@ -8,6 +8,7 @@ import { DiscordGuildLayout, type GuildFolderInput } from "./guild-layout";
 import { DiscordGuildWebPresence, type WebPresenceChange } from "./guild-web-presence";
 import { DiscordGuilds } from "./guilds";
 import { DiscordInteractions } from "./interactions";
+import type { DiscordMemory } from "./memory";
 import { DiscordMfa, type MfaInput } from "./mfa";
 import { DiscordPoll, type PollInput } from "./poll";
 import type { SessionProvider } from "./presence";
@@ -82,6 +83,18 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
   /** A known value, or `missing` as the error when the client has none. */
   const known = <T>(operation: string, found: Result<T | null, DiscordApiError>, missing: string): Result<T, DiscordApiError> =>
     found.isErr() ? Result.err(found.error) : found.value === null ? Result.err(DiscordRest.error(operation, null, missing)) : Result.ok(found.value);
+  const settingsSchema = z.object({
+    dataVersion: z.number().int(),
+    folders: z.array(z.object({ id: z.string().nullable(), name: z.string().nullable(), color: z.number().nullable(), guildIds: z.array(z.string()) })),
+    swpOptedOut: z.boolean().nullable(),
+  });
+  const notInGuild = "The account is not in that guild. Check the guild ID with discord_list_guilds.";
+  const memory: DiscordMemory = {
+    guilds: (operation) => read(operation, "listGuilds", null, z.array(Api.guild)),
+    guildChannels: async (operation, guildId) => known(operation, await read(operation, "guildChannels", { guildId }, z.array(Api.channel).nullable()), notInGuild),
+    roles: async (operation, guildId) => known(operation, await read(operation, "guildRoles", { guildId }, z.array(z.unknown()).nullable()), notInGuild),
+    settings: (operation) => read(operation, "settings", null, settingsSchema),
+  };
   const channelOf = async (operation: string, channelId: string) =>
     known(
       operation,
@@ -147,7 +160,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
   };
   const applications = DiscordApplications.create(rest, write);
   /** From the client's own stores, with its own permission computation. */
-  const guildList = () => read("list guilds", "listGuilds", null, z.array(Api.guild));
+  const guildList = () => memory.guilds("list guilds");
   const listGuilds = async (options: { onlyAdministrable?: boolean } = {}) => {
     const guilds = await guildList();
     if (guilds.isErr()) return guilds;
@@ -173,12 +186,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
         presenceOnWrite: record.presenceOnWrite,
       }),
     listGuilds,
-    listGuildChannels: async (guildId: string) =>
-      known(
-        "list guild channels",
-        await read("list guild channels", "guildChannels", { guildId }, z.array(Api.channel).nullable()),
-        "The account is not in that guild. Check the guild ID with discord_list_guilds.",
-      ),
+    listGuildChannels: (guildId: string) => memory.guildChannels("list guild channels", guildId),
     listPrivateChannels: () => read("list DMs", "privateChannels", null, z.array(Api.channel)),
     openDm: async (userId: string) => {
       // The client reuses a DM it already has instead of asking Discord again.
@@ -451,11 +459,11 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       );
     },
     sendMfaSms: (ticket: string) => DiscordMfa.sendSms(rest, ticket),
-    listGuildRoles: (guildId: string) => DiscordRoles.list(rest, guildId),
+    listGuildRoles: (guildId: string) => DiscordRoles.list(memory, guildId),
     updateGuildRole: async (guildId: string, roleId: string, change: RoleUpdate, confirm: boolean, mfa?: MfaInput) => {
       const denied = confirmed(confirm, "update guild role");
       if (denied) return denied;
-      return DiscordRoles.update(rest, write, guildId, roleId, change, mfa);
+      return DiscordRoles.update(rest, memory, write, guildId, roleId, change, mfa);
     },
     listApplications: applications.list,
     getApplication: applications.get,
@@ -479,14 +487,14 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       return applications.authorize(request, mfa);
     },
     getGuildWebPresence: async (guildId: string) => {
-      const target = await DiscordGuilds.webPresenceTarget(rest, guildId, record.user.id, "read guild Web Presence");
-      return target.isErr() ? target : DiscordGuildWebPresence.get(rest, guildId);
+      const target = await DiscordGuilds.webPresenceTarget(memory, guildId, record.user.id, "read guild Web Presence");
+      return target.isErr() ? target : DiscordGuildWebPresence.get(rest, memory, guildId);
     },
     /** Without confirm, reads the settings and describes the change; only confirm sends the PATCH. */
     setGuildWebPresence: async (guildId: string, change: WebPresenceChange, confirm: boolean) => {
-      const target = await DiscordGuilds.webPresenceTarget(rest, guildId, record.user.id, "update guild Web Presence");
+      const target = await DiscordGuilds.webPresenceTarget(memory, guildId, record.user.id, "update guild Web Presence");
       if (target.isErr()) return target;
-      const current = await DiscordGuildWebPresence.read(rest, guildId);
+      const current = await DiscordGuildWebPresence.read(rest, memory, guildId);
       if (current.isErr()) return current;
       const { content, names } = current.value;
       const planned = DiscordGuildWebPresence.plan(guildId, content, names, change);
@@ -507,10 +515,10 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       const applied = await write(() => DiscordGuildWebPresence.apply(rest, guildId, patch, names));
       return applied.isErr() ? applied : Result.ok({ result: "applied" as const, changes, settings: applied.value });
     },
-    getUserWebPresenceSetting: () => DiscordUserWebPresence.get(rest),
+    getUserWebPresenceSetting: () => DiscordUserWebPresence.get(memory),
     /** Without confirm, reads the setting and describes the change; only confirm sends the PATCH. */
     setUserWebPresenceSetting: async (showMessageContent: boolean, confirm: boolean) => {
-      const current = await DiscordUserWebPresence.read(rest);
+      const current = await DiscordUserWebPresence.read(memory);
       if (current.isErr()) return current;
       const before = DiscordUserWebPresence.serialize(current.value.optedOut);
       if (before.showMessageContent === showMessageContent)
@@ -522,15 +530,15 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
           message: "Dry run: nothing was changed. Call again with confirm: true to save this setting.",
           change,
         });
-      const saved = await write(() => DiscordUserWebPresence.write(rest, showMessageContent, current.value.dataVersion));
+      const saved = await write(() => DiscordUserWebPresence.write(rest, showMessageContent));
       return saved.isErr() ? saved : Result.ok({ result: "applied" as const, change, setting: saved.value });
     },
-    auditWebPresence: () => DiscordWebPresenceAudit.run(rest, record.user.id),
-    getGuildLayout: () => DiscordGuildLayout.get(rest),
+    auditWebPresence: () => DiscordWebPresenceAudit.run(rest, memory, record.user.id),
+    getGuildLayout: () => DiscordGuildLayout.get(memory),
     replaceGuildLayout: (folders: GuildFolderInput[], confirm: boolean) => {
       const denied = confirmed(confirm, "replace guild layout");
       if (denied) return Promise.resolve(denied);
-      return write(() => DiscordGuildLayout.replace(rest, folders, confirm));
+      return write(() => DiscordGuildLayout.replace(rest, memory, folders, confirm));
     },
   } as const;
 };

@@ -23,7 +23,7 @@ import definePlugin from "@utils/types";
 import type { Channel, CloudUpload as CloudUploadType, Role, User } from "@vencord/discord-types";
 import { CloudUploadPlatform } from "@vencord/discord-types/enums";
 import { findLazy } from "@webpack";
-import { AuthenticationStore, ChannelStore, FluxDispatcher, GuildRoleStore, GuildStore, PermissionsBits, PermissionStore, RestAPI, SelfPresenceStore, UserStore, UserUtils } from "@webpack/common";
+import { AuthenticationStore, ChannelStore, FluxDispatcher, GuildRoleStore, GuildStore, PermissionsBits, PermissionStore, RestAPI, SelfPresenceStore, UserSettingsProtoStore, UserStore, UserUtils } from "@webpack/common";
 
 const CloudUpload: typeof CloudUploadType = findLazy(m => m.prototype?.trackUploadFinished);
 
@@ -224,6 +224,36 @@ const send = (args: unknown) => {
     return settled(sendMessage(args.channelId, { content: args.content }, true, options));
 };
 
+/** A protobuf wrapper's value (StringValue, UInt64Value, BoolValue), or null when unset. */
+const wrapped = (value: unknown) => (isRecord(value) && value.value !== undefined && value.value !== null ? value.value : null);
+/**
+ * The parts of the preloaded user settings the tools use, read from the
+ * client's own settings store. Read defensively: Vencord types only part of it.
+ */
+const settings = () => {
+    const raw: unknown = UserSettingsProtoStore.settings;
+    if (!isRecord(raw)) throw new Error("The Discord client has not loaded its settings yet.");
+    const versions = isRecord(raw.versions) ? raw.versions : {};
+    const folders = isRecord(raw.guildFolders) && Array.isArray(raw.guildFolders.folders) ? raw.guildFolders.folders : [];
+    const privacy = isRecord(raw.privacy) ? raw.privacy : {};
+    const optedOut = wrapped(privacy.swpMessagePromotionOptedOut);
+    return {
+        dataVersion: Number(versions.dataVersion ?? 0),
+        folders: folders.filter(isRecord).map(folder => {
+            const id = wrapped(folder.id);
+            const name = wrapped(folder.name);
+            const color = wrapped(folder.color);
+            return {
+                id: id === null ? null : String(id),
+                name: typeof name === "string" ? name : null,
+                color: color === null ? null : Number(color),
+                guildIds: Array.isArray(folder.guildIds) ? folder.guildIds.map(String) : [],
+            };
+        }),
+        swpOptedOut: typeof optedOut === "boolean" ? optedOut : null,
+    };
+};
+
 const tools: Record<string, (args: unknown) => unknown> = {
     /** Whether the client finished connecting (READY) as a logged-in user, and stayed invisible doing so. */
     ready: () => ({ userId: UserStore.getCurrentUser()?.id ?? null, invisible: invisible() }),
@@ -239,6 +269,7 @@ const tools: Record<string, (args: unknown) => unknown> = {
         })),
     request,
     send,
+    settings,
     /** The DMs and group DMs the client knows, most recent first. */
     privateChannels: () => ChannelStore.getSortedPrivateChannels().map(channelShape),
     /** A guild's channels the account can view, from the client's store. */

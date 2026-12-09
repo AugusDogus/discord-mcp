@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Result } from "better-result";
 import { PreloadedUserSettings } from "discord-protos";
 import { z } from "zod";
-import { DiscordGuilds } from "./guilds";
+import type { DiscordMemory } from "./memory";
 import { DiscordRest } from "./rest";
 
 export type GuildFolderInput = {
@@ -29,9 +29,12 @@ const decode = (encoded: string) =>
     },
     catch: () => failure("Discord returned unreadable guild folders. Nothing was changed. Try again later."),
   });
-const get = async (rest: DiscordRest) => {
-  const response = await rest.request("read guild layout", "/users/@me/settings-proto/1", responseSchema);
-  return response.isErr() ? Result.err(response.error) : decode(response.value.settings);
+/** The folders from the client's memory, as its guild list shows them. */
+const get = async (memory: DiscordMemory) => {
+  const settings = await memory.settings("read guild layout");
+  return settings.isErr()
+    ? Result.err(settings.error)
+    : Result.ok({ dataVersion: settings.value.dataVersion, folders: settings.value.folders.map((folder) => ({ ...folder, guildIds: [...folder.guildIds] })) });
 };
 const validate = (folders: readonly GuildFolderInput[], known: ReadonlySet<string>) => {
   const seen = new Set<string>();
@@ -51,15 +54,14 @@ const validate = (folders: readonly GuildFolderInput[], known: ReadonlySet<strin
   if (seen.size !== known.size) return failure("Include every current guild exactly once. Nothing was changed.");
   return null;
 };
-const replace = async (rest: DiscordRest, folders: readonly GuildFolderInput[], confirmed: boolean) => {
+/** Saves the whole layout as the client saves a settings change: a PATCH with only the guild folders. */
+const replace = async (rest: DiscordRest, memory: DiscordMemory, folders: readonly GuildFolderInput[], confirmed: boolean) => {
   if (!confirmed)
     return Result.err(failure("Set confirm to true after reviewing the complete new layout. Nothing was changed."));
-  const guilds = await DiscordGuilds.list(rest);
+  const guilds = await memory.guilds("replace guild layout");
   if (guilds.isErr()) return Result.err(guilds.error);
   const invalid = validate(folders, new Set(guilds.value.map((guild) => guild.id)));
   if (invalid) return Result.err(invalid);
-  const current = await get(rest);
-  if (current.isErr()) return Result.err(current.error);
   const encoded = Result.try({
     try: () =>
       PreloadedUserSettings.toBase64(
@@ -87,11 +89,11 @@ const replace = async (rest: DiscordRest, folders: readonly GuildFolderInput[], 
   if (encoded.isErr()) return Result.err(encoded.error);
   const updated = await rest.request("replace guild layout", "/users/@me/settings-proto/1", responseSchema, {
     method: "PATCH",
-    body: { settings: encoded.value, required_data_version: current.value.dataVersion },
+    body: { settings: encoded.value },
   });
   if (updated.isErr()) return Result.err(updated.error);
   if (updated.value.out_of_date)
     return Result.err(failure("The layout changed in another client. Read it again before replacing it."));
-  return get(rest);
+  return decode(updated.value.settings);
 };
 export const DiscordGuildLayout = { get, replace, validate } as const;

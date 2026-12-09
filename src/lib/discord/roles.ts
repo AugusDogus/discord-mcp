@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DiscordApiSchema as Api } from "./api-schema";
 import { DiscordMfa, type MfaInput } from "./mfa";
 import { DiscordPermissions, type PermissionName } from "./permissions";
+import type { DiscordMemory } from "./memory";
 import { DiscordRest, type DiscordApiError } from "./rest";
 
 const role = z.object({
@@ -44,9 +45,19 @@ export type RoleUpdate = {
 };
 
 /** Roles from highest to lowest, as Discord lists them in server settings. */
-const list = async (rest: DiscordRest, guildId: string) => {
-  const roles = await rest.request("list guild roles", `/guilds/${guildId}/roles`, z.array(role));
-  return roles.map((all) => [...all].sort((a, b) => b.position - a.position).map(serialize));
+const parseRoles = (operation: string, raw: unknown[]) => {
+  const parsed = z.array(role).safeParse(raw);
+  return parsed.success
+    ? Result.ok(parsed.data)
+    : Result.err(DiscordRest.error(operation, null, "The Discord client returned roles in an unexpected shape. The discord-mcp bridge may need updating."));
+};
+/** Roles from the client's memory, as server settings shows them, without a request. */
+const list = async (memory: DiscordMemory, guildId: string) => {
+  const raw = await memory.roles("list guild roles", guildId);
+  if (raw.isErr()) return raw;
+  const roles = parseRoles("list guild roles", raw.value);
+  if (roles.isErr()) return roles;
+  return Result.ok([...roles.value].sort((a, b) => b.position - a.position).map(serialize));
 };
 
 /**
@@ -55,6 +66,7 @@ const list = async (rest: DiscordRest, guildId: string) => {
  */
 const update = async (
   rest: DiscordRest,
+  memory: DiscordMemory,
   write: <T>(action: () => Promise<Result<T, DiscordApiError>>) => Promise<Result<T, DiscordApiError>>,
   guildId: string,
   roleId: string,
@@ -68,7 +80,9 @@ const update = async (
     return Result.err(
       DiscordRest.error("update guild role", null, `${both.join(", ")} cannot be both granted and revoked. Nothing was changed.`),
     );
-  const roles = await rest.request("read guild roles", `/guilds/${guildId}/roles`, z.array(role));
+  const raw = await memory.roles("update guild role", guildId);
+  if (raw.isErr()) return raw;
+  const roles = parseRoles("update guild role", raw.value);
   if (roles.isErr()) return roles;
   const current = roles.value.find((item) => item.id === roleId);
   if (current === undefined)

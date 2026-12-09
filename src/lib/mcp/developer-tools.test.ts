@@ -75,14 +75,14 @@ test("revoking ADMINISTRATOR from a bot's role keeps its other permissions", asy
   // ADMINISTRATOR (8) + SEND_MESSAGES (2048) + an unnamed bit (1 << 60).
   const permissions = (8n + 2048n + (1n << 60n)).toString();
   const botRole = { id: "456", name: "PK Secret Santa", position: 3, permissions, managed: true, tags: { bot_id: "123" } };
-  const h = serviceHarness([[botRole], { ...botRole, permissions: (2048n + (1n << 60n)).toString() }]);
+  const h = serviceHarness([{ ...botRole, permissions: (2048n + (1n << 60n)).toString() }], false, { guildRoles: [botRole] });
   const updated = await call(
     "discord_update_guild_role",
     { guildId: "999", roleId: "456", revoke: ["ADMINISTRATOR"], confirm: true },
     { service: async () => Result.ok(h.service) },
   );
   expect(updated.isError).toBeUndefined();
-  expect(h.calls[1]).toEqual({ path: "/guilds/999/roles/456", method: "PATCH", body: { permissions: (2048n + (1n << 60n)).toString() } });
+  expect(h.calls).toEqual([{ path: "/guilds/999/roles/456", method: "PATCH", body: { permissions: (2048n + (1n << 60n)).toString() } }]);
   expect(updated.structuredContent).toMatchObject({
     before: { botId: "123", permissions: ["ADMINISTRATOR", "SEND_MESSAGES"] },
     after: { permissions: ["SEND_MESSAGES"], unknownBits: (1n << 60n).toString() },
