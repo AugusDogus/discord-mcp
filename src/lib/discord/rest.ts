@@ -1,7 +1,6 @@
 import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 import { DiscordAttachment } from "./attachment";
-import { DiscordWebClient } from "./web-client";
 
 /** Discord asked for two-factor verification before this action; nothing was changed. */
 export type MfaChallenge = { readonly ticket: string; readonly methods: readonly string[] };
@@ -17,9 +16,7 @@ export class DiscordApiError extends TaggedError("DiscordApiError")<{
   verification?: Verification;
 }> {}
 
-export type DiscordFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type DiscordRestDeps = {
-  readonly fetch: DiscordFetch;
   readonly rejected: () => Promise<Result<unknown, { readonly message: string }>>;
 };
 export type RestOptions = {
@@ -68,18 +65,9 @@ const readMfaChallenge = (body: unknown): MfaChallenge | null => {
     ? { ticket: parsed.data.mfa.ticket, methods: parsed.data.mfa.methods.map((method) => method.type) }
     : null;
 };
-const mfaMessage = (operation: string, { ticket, methods }: MfaChallenge) =>
-  `Discord requires two-factor verification to ${operation}. Nothing was changed. Retry the same call within a few minutes with mfa: { ticket: "${ticket}", type, code }, where type is one of: ${methods.join(", ")}. For "sms", first call discord_send_mfa_sms with this ticket to text a code to the account's phone; "totp" takes the authenticator app's current code. Codes expire quickly, so use a fresh one.`;
-
-/** JSON, or multipart when files are attached (fetch then sets the boundary header itself). */
-const encode = (options: RestOptions): { body?: BodyInit; json: boolean } => {
-  if (!options.files?.length)
-    return options.body === undefined ? { json: true } : { body: JSON.stringify(options.body), json: true };
-  const form = new FormData();
-  form.append("payload_json", new Blob([JSON.stringify(options.body ?? {})], { type: "application/json" }));
-  options.files.forEach((file, index) => form.append(`files[${index}]`, new Blob([file.bytes]), file.filename));
-  return { body: form, json: false };
-};
+/** A two-factor challenge that reached discord-mcp instead of the client's own prompt; the login is still valid. */
+const mfaMessage = (operation: string) =>
+  `Discord requires two-factor verification to ${operation}, and it did not show its prompt in your Discord client. Nothing was changed. Try again: the client then asks for the code, which you enter on the discord-mcp dashboard.`;
 
 const error = (operation: string, status: number | null, message: string) =>
   new DiscordApiError({ operation, status, message });
@@ -87,35 +75,8 @@ const error = (operation: string, status: number | null, message: string) =>
 const verificationMessage = (operation: string, verification: Verification) =>
   `Discord asked for ${verification === "captcha" ? "a captcha" : "two-factor verification"} before it would ${operation}, and your Discord client is showing it now. Open the discord-mcp dashboard and complete it there; the client then finishes the action by itself. Check the result in Discord before retrying, or it may happen twice.`;
 
-/** The REST transport for a stored token: Bun's fetch with web-client headers. */
-const fetchTransport =
-  (token: string, deps: Pick<DiscordRestDeps, "fetch">): RestTransport =>
-  async (path, options) => {
-    const { body, json: isJson } = encode(options);
-    const response = await Result.tryPromise(() =>
-      deps.fetch(`${DiscordWebClient.apiBase}${path}${options.query?.size ? `?${options.query}` : ""}`, {
-        method: options.method ?? "GET",
-        headers: {
-          ...DiscordWebClient.authorizedHeaders(token),
-          ...(isJson ? { "content-type": "application/json" } : {}),
-          ...options.headers,
-        },
-        ...(body === undefined ? {} : { body }),
-        // Uploads of tens of MiB need longer than a JSON request.
-        signal: AbortSignal.timeout(options.files?.length ? 180_000 : 20_000),
-        redirect: "error",
-      }),
-    );
-    if (response.isErr()) return { kind: "unreachable" };
-    const { status, ok } = response.value;
-    if (status === 204) return { kind: "response", status, body: null };
-    const json = await Result.tryPromise(async (): Promise<unknown> => response.value.json());
-    if (json.isOk()) return { kind: "response", status, body: json.value };
-    return ok ? { kind: "unreadable", status } : { kind: "response", status, body: null };
-  };
-
 /** Reads each request's outcome the same way whichever transport carried it. */
-const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">) => {
+const over = (transport: RestTransport, deps: DiscordRestDeps) => {
   let rejected = false;
   /** Reads a request's or client action's outcome; `send` runs only while the login is not rejected. */
   const run = async <T>(
@@ -156,7 +117,7 @@ const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">)
     if (status === 401) {
       // A two-factor challenge is also a 401, but the login is still valid.
       const mfa = readMfaChallenge(body);
-      if (mfa !== null) return Result.err(new DiscordApiError({ operation, status, message: mfaMessage(operation, mfa), mfa }));
+      if (mfa !== null) return Result.err(new DiscordApiError({ operation, status, message: mfaMessage(operation), mfa }));
       rejected = true;
       const marked = await deps.rejected();
       return Result.err(
@@ -201,7 +162,5 @@ const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">)
   return { request, run } as const;
 };
 
-const create = (token: string, deps: DiscordRestDeps) => over(fetchTransport(token, deps), deps);
-
-export type DiscordRest = ReturnType<typeof create>;
-export const DiscordRest = { create, over, error, outcomeSchema } as const;
+export type DiscordRest = ReturnType<typeof over>;
+export const DiscordRest = { over, error, outcomeSchema } as const;

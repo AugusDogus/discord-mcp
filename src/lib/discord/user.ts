@@ -58,8 +58,22 @@ const displayName = (user: DiscordUser): string => user.globalName ?? user.usern
 const handle = (user: DiscordUser): string =>
   user.discriminator === "0" || user.discriminator === "" ? `@${user.username}` : `${user.username}#${user.discriminator}`;
 
+/**
+ * The account a user token belongs to, from the token alone: its first part
+ * is the user ID in base64. The name stays the ID until the account's Discord
+ * client reports the real profile.
+ */
+const fromToken = (token: string): DiscordUser | null => {
+  const first = token.split(".")[0] ?? "";
+  const decoded = Buffer.from(first.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  return snowflake.safeParse(decoded).success && first !== ""
+    ? { id: decoded, username: decoded, globalName: null, discriminator: "0", avatar: null }
+    : null;
+};
+
 export const DiscordUser = {
   fromApi,
+  fromToken,
   ApiSchema,
   StoredSchema,
   avatarUrl,

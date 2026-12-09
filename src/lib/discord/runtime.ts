@@ -1,5 +1,4 @@
 import { Result } from "better-result";
-import { z } from "zod";
 import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { ClientTransport, type ClientCaller } from "@/lib/client-browser/client-transport";
 import { getDb } from "@/lib/db/client";
@@ -7,36 +6,17 @@ import { DiscordAccountLease } from "./account-lease";
 import { DiscordAccountEndpoint } from "./account-endpoint";
 import { DiscordLogout } from "./logout";
 import { RequestGuard } from "@/lib/http/request-guard";
-import { DiscordAccountStore, type DiscordAccountKey, type DiscordCredentials } from "./account-store";
+import { DiscordAccountStore, type DiscordAccountKey } from "./account-store";
 import { DiscordAccountHealth, type AccountHealth } from "./account-health";
 import { AttachmentUploads } from "./attachment-uploads";
 import { SecretPickups } from "./secret-pickups";
-import { DiscordGateway } from "./gateway";
-import { DiscordPresence } from "./presence";
 import { DiscordRest } from "./rest";
 
-const key = Symbol.for("discord-mcp.presence");
 const uploadsKey = Symbol.for("discord-mcp.attachment-uploads");
 const secretsKey = Symbol.for("discord-mcp.secret-pickups");
 type RuntimeGlobal = typeof globalThis & {
-  [key]?: DiscordPresence;
   [uploadsKey]?: AttachmentUploads;
   [secretsKey]?: SecretPickups;
-};
-const sessions = () => {
-  const global: RuntimeGlobal = globalThis;
-  if (!global[key]) {
-    const manager = DiscordPresence.create({
-      connect: DiscordGateway.connect,
-      now: Date.now,
-      idleMs: 120_000,
-      onlineMs: 180_000,
-    });
-    const timer = setInterval(manager.sweep, 1_000);
-    timer.unref();
-    global[key] = manager;
-  }
-  return global[key];
 };
 /** Files agents uploaded for their next message; process memory only. */
 const uploads = () => {
@@ -50,25 +30,19 @@ const secrets = () => {
   global[secretsKey] ??= SecretPickups.create({ now: Date.now, ...SecretPickups.defaults });
   return global[secretsKey];
 };
-/** Discord rejected the account's login: end its sessions and client, and mark it signed out. */
+/** Discord rejected the account's login: close its client and mark it signed out. */
 const rejectedFor = (account: DiscordAccountKey) => async () => {
-  sessions().stop(account.accountId);
   ClientBrowserRuntime.stop(account.accountId);
   return DiscordAccountStore.markRejected(getDb(), account);
 };
-const rest = (account: DiscordAccountKey, token: string) =>
-  DiscordRest.create(token, { fetch: (url, init) => fetch(url, init), rejected: rejectedFor(account) });
-/** Requests through the account's Discord client (DISCORD_MCP_CLIENT=vencord). */
+/** Requests through one of the account's Discord client pages (the app, or the developer portal). */
 const clientRest = (account: DiscordAccountKey, client: ClientCaller) =>
   DiscordRest.over(ClientTransport.create(client), { rejected: rejectedFor(account) });
 /**
- * The account's user for health checks. With the Discord client, only an
- * open client is asked (from its own memory, no request); a closed one is not
- * started just to check.
+ * The account's user for health checks: asked only of an open client (from
+ * its own memory, no request); a closed one is not started just to check.
  */
-const currentUser = async (account: DiscordAccountKey, credentials: DiscordCredentials) => {
-  if (!ClientBrowserRuntime.enabled())
-    return rest(account, credentials.token).request("check the Discord login", "/users/@me", z.unknown());
+const currentUser = async (account: DiscordAccountKey) => {
   const answer = await ClientBrowserRuntime.ifOpen(account.accountId, "currentUser");
   if (answer.isErr()) return Result.err(DiscordRest.error("check the Discord login", null, answer.error.message));
   return answer.value === null ? null : Result.ok(answer.value);
@@ -118,15 +92,9 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
             {
               db: getDb(),
               credentials: (id) => DiscordAccountStore.credentials(getDb(), id),
-              // With the Discord client, the logout request is the client's own.
-              rest: (id, credentials) => {
-                const client = ClientBrowserRuntime.forAccount(id.accountId, credentials.token, credentials.record.user.id);
-                return client === undefined ? rest(id, credentials.token) : clientRest(id, client);
-              },
-              stop: (id) => {
-                sessions().stop(id.accountId);
-                ClientBrowserRuntime.stop(id.accountId);
-              },
+              // The logout request is the account's Discord client's own.
+              rest: (id, credentials) => clientRest(id, ClientBrowserRuntime.forAccount(id.accountId, credentials.token, credentials.record.user.id)),
+              stop: (id) => ClientBrowserRuntime.stop(id.accountId),
               now: Date.now,
             },
             account,
@@ -135,15 +103,12 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
       presence: (account, enabled) =>
         DiscordAccountLease.run(account.userId, async () => {
           const saved = await DiscordAccountStore.setPresenceOnWrite(getDb(), account, enabled);
-          if (saved.isOk()) {
-            sessions().stop(account.accountId);
-            // Turning "show me online" off ends a client's online window at once.
-            if (ClientBrowserRuntime.enabled()) ClientBrowserRuntime.presence().stop(account.accountId);
-          }
+          // Turning "show me online" off ends the client's online window at once.
+          if (saved.isOk()) ClientBrowserRuntime.presence().stop(account.accountId);
           return saved;
         }),
     },
     request,
     action,
   );
-export const DiscordRuntime = { sessions, uploads, secrets, rest, clientRest, health, accounts, accountAction } as const;
+export const DiscordRuntime = { uploads, secrets, clientRest, health, accounts, accountAction } as const;

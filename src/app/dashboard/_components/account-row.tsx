@@ -30,8 +30,6 @@ export type AccountRowView =
       /** `idle`: the Discord client is closed; the login is checked when an agent next uses it. */
       readonly health: "verified" | "unknown" | "idle";
       readonly message: string | null;
-      /** Tools run in this account's Discord client (DISCORD_MCP_CLIENT=vencord), which may need the user for a prompt. */
-      readonly client: boolean;
     }
   | { readonly kind: "rejected"; readonly id: string; readonly name: string; readonly handle: string; readonly avatarUrl: string }
   | { readonly kind: "unreadable"; readonly id: string; readonly message: string };
@@ -185,7 +183,7 @@ export function AccountRow({ account }: { account: AccountRowView }) {
           />
         </label>
       ) : null}
-      {account.kind === "connected" && account.client ? <ClientPrompt accountId={account.id} /> : null}
+      {account.kind === "connected" ? <ClientPrompt accountId={account.id} /> : null}
       {notice ? (
         <div className="border-t border-border p-4">
           <Alert tone={error ? "danger" : "warning"}>{notice}</Alert>

@@ -77,7 +77,7 @@ test("creating a poll sends Discord's poll object through the client's own send 
 test("a poll sends its optional message text and goes online first when the account opted in", async () => {
   const h = serviceHarness([pollMessage], true);
   await h.service.createPoll("789", { question: "Q", answers: [{ text: "A" }], durationHours: 24, allowMultiselect: false, content: "Vote below" });
-  expect(h.clientCalls[0]?.args).toMatchObject({ content: "Vote below" });
+  expect(h.clientCalls.find((call) => call.tool === "send")?.args).toMatchObject({ content: "Vote below" });
   expect(h.statuses).toEqual(["online"]);
 });
 

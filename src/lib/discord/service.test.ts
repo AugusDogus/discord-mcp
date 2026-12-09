@@ -166,10 +166,10 @@ test("guild-wide search covers every channel in one request", async () => {
   expect(url.searchParams.get("content")).toBe("secret santa");
 });
 
-test("a button click reads the message like the client and posts the interaction with a session ID", async () => {
+test("a button click reads the message like the client and posts the interaction with the client's session ID, staying invisible", async () => {
   const h = serviceHarness([[{ ...message, components: [{ type: 1, components: [{ type: 2, custom_id: "test-button" }] }] }], null]);
   expect((await h.service.clickButton("789", "456", "test-button")).isOk()).toBe(true);
-  expect(h.statuses).toEqual(["invisible"]);
+  expect(h.statuses).toEqual([]);
   expect(h.calls[0]?.path).toBe("/channels/789/messages?limit=1&around=456");
   expect(h.calls[1]).toMatchObject({
     path: "/interactions",

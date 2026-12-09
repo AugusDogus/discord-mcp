@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { Result } from "better-result";
 import { discordAccount } from "@/lib/db/app-schema";
 import { DiscordAccountStore } from "@/lib/discord/account-store";
-import { DiscordRest } from "@/lib/discord/rest";
 import { DiscordUser } from "@/lib/discord/user";
 import { VaultTesting } from "@/lib/vault/testing";
 import { BrowserProcess } from "./browser-process";
@@ -11,7 +10,8 @@ import { createHarness, TEST_USER } from "./testing";
 
 const qr = { kind: "qr", url: "https://discord.com/ra/test_QR-123" };
 const scanned = { kind: "scanned", name: "Test User", avatarUrl: "https://cdn.discordapp.com/embed/avatars/0.png" };
-const token = { kind: "token", token: "test-token-not-real" };
+// "MTIz" is "123" in base64, as a real token starts with its user ID.
+const token = { kind: "token", token: "MTIz.test-token.not-real" };
 
 describe("Discord browser login", () => {
   test("QR, scan and verified token finish in order, close the browser and consume the secret", async () => {
@@ -32,15 +32,22 @@ describe("Discord browser login", () => {
     expect(JSON.stringify(await h.login.poll("123"))).not.toContain(token.token);
   });
 
-  test("a saved login hands its profile to the account's client browser; a failed one does not", async () => {
-    const h = createHarness({ handoff: (accountId) => `/client/handoff/${accountId}` });
+  test("a saved login hands its profile to the account's client browser, then reports it logged in; a failed one does neither", async () => {
+    const loggedIn: unknown[] = [];
+    const h = createHarness({ handoff: (accountId) => `/client/handoff/${accountId}`, loggedIn: (account, login) => void loggedIn.push({ account, user: login.user.id }) });
     (await h.login.start("123", "dark")).unwrap();
     (await h.login.report(h.secret(), token)).unwrap();
     expect(h.keptAt).toEqual(["/client/handoff/account-1"]);
-    const failed = createHarness({ handoff: (accountId) => `/client/handoff/${accountId}`, save: async () => Result.err({ message: "storage failed" }) });
+    expect(loggedIn).toEqual([{ account: { userId: "123", accountId: "account-1" }, user: "123" }]);
+    const failed = createHarness({
+      handoff: (accountId) => `/client/handoff/${accountId}`,
+      save: async () => Result.err({ message: "storage failed" }),
+      loggedIn: (account) => void loggedIn.push(account),
+    });
     (await failed.login.start("123", "dark")).unwrap();
     expect((await failed.login.report(failed.secret(), token)).isErr()).toBe(true);
     expect(failed.keptAt).toEqual([undefined]);
+    expect(loggedIn).toHaveLength(1);
   });
 
   test("a visible captcha shows the stream at once; unknown screens wait out the grace period", async () => {
@@ -140,14 +147,13 @@ describe("Discord browser login", () => {
     expect((await h.login.report(h.secret(), token)).isErr()).toBe(true);
   });
 
-  test("401 during verification is an error and does not save the token", async () => {
-    const rest = DiscordRest.create(token.token, { fetch: async () => new Response(null, { status: 401 }), rejected: async () => Result.ok(undefined) });
-    const h = createHarness({ verify: async () => {
-      const result = await rest.request("verify the Discord login", "/users/@me", DiscordUser.ApiSchema);
-      return result.isErr() ? result : Result.ok(TEST_USER);
+  test("a login that cannot be read is an error and does not save the token", async () => {
+    const h = createHarness({ verify: async (captured) => {
+      const user = DiscordUser.fromToken(captured);
+      return user === null ? Result.err({ message: "Discord returned a login this server cannot read." }) : Result.ok(user);
     } });
     (await h.login.start("123", "light")).unwrap();
-    expect((await h.login.report(h.secret(), token)).isErr()).toBe(true);
+    expect((await h.login.report(h.secret(), { kind: "token", token: "not-a-user-token" })).isErr()).toBe(true);
     expect(await h.login.poll("123")).toMatchObject({ stage: "error" });
     expect(h.operations).toEqual(["launch"]);
     expect(h.closed()).toBe(1);
@@ -177,26 +183,16 @@ describe("Discord browser login", () => {
     expect((await h.login.report(h.secret(), token)).isErr()).toBe(true);
   });
 
-  test("verifies /users/@me using the existing REST client, then stores a sealed token", async () => {
+  test("reads the account from the token without a request, then stores a sealed token", async () => {
     const database = await VaultTesting.createDb();
     try {
       const userId = await VaultTesting.createUser(database.db);
       const config = VaultTesting.vaultConfig();
       const h = createHarness({
         verify: async (captured) => {
-          const rest = DiscordRest.create(captured, {
-            fetch: async (url, init) => {
-              expect(url).toBe("https://discord.com/api/v9/users/@me");
-              expect(init.method).toBe("GET");
-              expect(new Headers(init.headers).get("authorization")).toBe(token.token);
-              return Response.json({ id: "123", username: "test-user", global_name: "Test User", discriminator: "0", avatar: null });
-            },
-            rejected: async () => Result.ok(undefined),
-          });
-          const result = await rest.request("verify the Discord login", "/users/@me", DiscordUser.ApiSchema);
-          if (result.isErr()) return result;
           expect(await database.db.select().from(discordAccount)).toHaveLength(0);
-          return Result.ok(TEST_USER);
+          const user = DiscordUser.fromToken(captured);
+          return user === null ? Result.err({ message: "unreadable" }) : Result.ok(user);
         },
         save: async (id, login) => DiscordAccountStore.saveWith(database.db, config, id, login),
       });

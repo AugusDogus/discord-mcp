@@ -4,7 +4,6 @@ import Link from "next/link";
 import { Alert, AppShell, buttonClass, Section } from "@/app/_components/ui";
 import { requireCurrentUser } from "@/app/_lib/session";
 import { Env } from "@/lib/env";
-import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
 import { DiscordRuntime, type DashboardAccount } from "@/lib/discord/runtime";
 import { CallbackUrl } from "@/app/sign-in/callback-url";
 import { AccountRow, type AccountRowView } from "./_components/account-row";
@@ -74,6 +73,5 @@ const rowOf = (account: DashboardAccount): AccountRowView => {
         health: health.health,
         // A closed client is the normal state, not a problem to show.
         message: health.health === "idle" ? null : (health.message ?? null),
-        client: ClientBrowserRuntime.enabled(),
       };
 };
