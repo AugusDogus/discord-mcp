@@ -45,7 +45,7 @@ const requests: Readonly<Record<string, Record<string, unknown>>> = {
   discord_reset_application_secret: { applicationId: "123", confirm: false },
   discord_reset_application_bot_token: { applicationId: "123", confirm: false },
   discord_authorize_application: { clientId: "123", scopes: ["bot"], guildId: "456", confirm: false },
-  discord_send_mfa_sms: { ticket: "test-ticket" },
+  discord_create_application: { name: "test", confirm: false },
   discord_get_guild_web_presence: { guildId: "123" },
   discord_set_guild_web_presence: { guildId: "123", channelMessages: { enabled: false } },
   discord_get_user_web_presence_setting: {},

@@ -1,7 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Result } from "better-result";
 import * as z from "zod/v4";
-import { DiscordMfa } from "@/lib/discord/mfa";
 import { DiscordPermissions } from "@/lib/discord/permissions";
 import { DiscordRuntime } from "@/lib/discord/runtime";
 import { OAuthContext } from "@/lib/oauth/context";
@@ -35,7 +34,6 @@ const pickup = (ctx: DiscordMcpContext, applicationId: string, kind: "client sec
     };
   };
 
-const mfa = DiscordMfa.input.optional();
 const permissions = z.array(DiscordPermissions.name);
 const installParams = z.strictObject({
   scopes: z.array(z.string().min(1)).min(1).describe('OAuth2 scopes, e.g. ["bot", "applications.commands"]'),
@@ -91,15 +89,14 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
         termsOfServiceUrl: z.url().nullable().optional(),
         privacyPolicyUrl: z.url().nullable().optional(),
         tags: z.array(z.string().min(1).max(20)).max(5).optional(),
-        mfa,
       }),
       annotations: { ...writeAnnotations, idempotentHint: true },
     },
-    async ({ applicationId, icon, mfa: code, ...change }) =>
+    async ({ applicationId, icon, ...change }) =>
       ToolRunner.run(ctx, ToolScope.write, async (discord) => {
         const iconData = ToolUploads.imageData(ctx, "icon", icon);
         if (iconData.isErr()) return iconData;
-        const updated = await discord.updateApplication(applicationId, { ...change, icon: iconData.value }, code);
+        const updated = await discord.updateApplication(applicationId, { ...change, icon: iconData.value });
         if (updated.isOk()) ToolUploads.store(ctx).release(ToolRunner.accountOf(ctx), ToolUploads.uploadIds([icon]));
         return updated;
       }),
@@ -116,11 +113,10 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
         username: z.string().min(2).max(32).optional(),
         avatar: ToolUploads.image.optional(),
         banner: ToolUploads.image.optional().describe("Profile banner, ideally 680x240 or larger at that ratio"),
-        mfa,
       }),
       annotations: { ...writeAnnotations, idempotentHint: true },
     },
-    async ({ applicationId, username, avatar, banner, mfa: code }) =>
+    async ({ applicationId, username, avatar, banner }) =>
       ToolRunner.run(ctx, ToolScope.write, async (discord) => {
         const avatarData = ToolUploads.imageData(ctx, "avatar", avatar);
         if (avatarData.isErr()) return avatarData;
@@ -129,7 +125,6 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
         const updated = await discord.updateApplicationBot(
           applicationId,
           { username, avatar: avatarData.value, banner: bannerData.value },
-          code,
         );
         if (updated.isOk()) ToolUploads.store(ctx).release(ToolRunner.accountOf(ctx), ToolUploads.uploadIds([avatar, banner]));
         return updated;
@@ -141,13 +136,13 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
       scopeChallenge: ToolScope.challenge(ToolScope.write),
       title: "Reset client secret",
       description:
-        "Issue a new OAuth2 client secret for an application, revoking every earlier one (anything using the old secret stops signing people in). The secret is not returned: the result has a one-time pickup URL and curl command to save it straight to a file. Discord usually asks for two-factor verification: the first call then fails with a ticket, and you retry with mfa.",
-      inputSchema: z.object({ applicationId: snowflake, confirm, mfa }),
+        "Issue a new OAuth2 client secret for an application, revoking every earlier one (anything using the old secret stops signing people in). The secret is not returned: the result has a one-time pickup URL and curl command to save it straight to a file. Discord usually asks for two-factor verification: the call then says your Discord client is asking for the code. Ask the user to enter it on the discord-mcp dashboard, then call this tool again (Discord accepts the retry for a few minutes without asking again).",
+      inputSchema: z.object({ applicationId: snowflake, confirm }),
       annotations: destructiveAnnotations,
     },
-    async ({ applicationId, confirm: confirmed, mfa: code }) =>
+    async ({ applicationId, confirm: confirmed }) =>
       ToolRunner.run(ctx, ToolScope.write, async (discord) => {
-        const reset = await discord.resetApplicationSecret(applicationId, confirmed, code);
+        const reset = await discord.resetApplicationSecret(applicationId, confirmed);
         return reset.isErr() ? reset : Result.ok(pickup(ctx, applicationId, "client secret")(reset.value));
       }),
   );
@@ -157,13 +152,13 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
       scopeChallenge: ToolScope.challenge(ToolScope.write),
       title: "Reset bot token",
       description:
-        "Issue a new token for an application's bot, revoking every earlier one (running bot processes disconnect). The token is not returned: the result has a one-time pickup URL and curl command to save it straight to a file. Discord usually asks for two-factor verification: the first call then fails with a ticket, and you retry with mfa.",
-      inputSchema: z.object({ applicationId: snowflake, confirm, mfa }),
+        "Issue a new token for an application's bot, revoking every earlier one (running bot processes disconnect). The token is not returned: the result has a one-time pickup URL and curl command to save it straight to a file. Discord usually asks for two-factor verification: the call then says your Discord client is asking for the code. Ask the user to enter it on the discord-mcp dashboard, then call this tool again (Discord accepts the retry for a few minutes without asking again).",
+      inputSchema: z.object({ applicationId: snowflake, confirm }),
       annotations: destructiveAnnotations,
     },
-    async ({ applicationId, confirm: confirmed, mfa: code }) =>
+    async ({ applicationId, confirm: confirmed }) =>
       ToolRunner.run(ctx, ToolScope.write, async (discord) => {
-        const reset = await discord.resetApplicationBotToken(applicationId, confirmed, code);
+        const reset = await discord.resetApplicationBotToken(applicationId, confirmed);
         return reset.isErr() ? reset : Result.ok(pickup(ctx, applicationId, "bot token")(reset.value));
       }),
   );
@@ -185,26 +180,22 @@ export function registerApplicationsTools(server: McpServer, ctx: DiscordMcpCont
         state: z.string().optional(),
         codeChallenge: z.string().optional().describe("PKCE S256 challenge from the site's authorize URL"),
         confirm,
-        mfa,
       }),
       annotations: writeAnnotations,
     },
-    async ({ confirm: confirmed, mfa: code, ...request }) =>
-      ToolRunner.run(ctx, ToolScope.write, async (discord) => await discord.authorizeApplication(request, confirmed, code)),
+    async ({ confirm: confirmed, ...request }) =>
+      ToolRunner.run(ctx, ToolScope.write, async (discord) => await discord.authorizeApplication(request, confirmed)),
   );
   server.registerTool(
-    "discord_send_mfa_sms",
+    "discord_create_application",
     {
       scopeChallenge: ToolScope.challenge(ToolScope.write),
-      title: "Text two-factor code",
+      title: "Create application",
       description:
-        'Text a two-factor code to the account\'s phone for a ticket from an error that asked for verification and listed "sms". Then retry that call with mfa: { ticket, type: "sms", code }. Returns the redacted phone number.',
-      inputSchema: z.object({ ticket: z.string().min(1) }),
+        "Create a new Discord application (and its bot) owned by the account, as the developer portal's New Application dialog does. Discord always asks for a captcha here: the call then says so, and the user solves it on the discord-mcp dashboard, after which the application is created. List applications afterwards to find it, then set it up with the other application tools.",
+      inputSchema: z.object({ name: z.string().min(1).max(32), confirm }),
       annotations: writeAnnotations,
     },
-    async ({ ticket }) =>
-      ToolRunner.run(ctx, ToolScope.write, async (discord) =>
-        (await discord.sendMfaSms(ticket)).map(({ phone }) => ({ sent: true, phone })),
-      ),
+    async ({ name, confirm: confirmed }) => ToolRunner.run(ctx, ToolScope.write, async (discord) => await discord.createApplication(name, confirmed)),
   );
 }

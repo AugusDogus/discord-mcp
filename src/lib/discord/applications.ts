@@ -123,6 +123,11 @@ const create = (rest: DiscordRest, app: DiscordRest, write: Write) => {
   const get = (applicationId: string) =>
     rest.request("get application", `/applications/${applicationId}`, application.transform(serialize));
   return {
+    /** A new personal application, created as the portal's New Application dialog does; Discord asks for a captcha. */
+    create: (name: string) =>
+      write(() =>
+        rest.request("create application", "/applications", application.transform(serialize), { method: "POST", body: { name } }),
+      ),
     list: () =>
       rest.request(
         "list applications",
