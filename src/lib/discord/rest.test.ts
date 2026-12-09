@@ -1,123 +1,85 @@
 import { expect, test } from "bun:test";
 import { Result } from "better-result";
 import { z } from "zod";
-import { DiscordRest, type DiscordFetch, type RestOptions, type RestOutcome } from "./rest";
+import { DiscordRest, type RestOptions, type RestOutcome } from "./rest";
+import { fakeRest, Unreachable } from "./testing/fake-service";
 
-const make = (fetch: DiscordFetch) =>
-  DiscordRest.create("test-token-not-real", { fetch, rejected: async () => Result.ok(undefined) });
-test("REST reads use a token without opening a gateway; writes preserve JSON and forbid redirects", async () => {
-  const requests: { url: string; init: RequestInit }[] = [];
-  const rest = make(async (url, init) => {
-    requests.push({ url, init });
-    return Response.json({ id: "123" });
-  });
-  expect((await rest.request("read account", "/users/@me", z.object({ id: z.string() }))).unwrap()).toEqual({
-    id: "123",
-  });
-  await rest.request("send", "/channels/123/messages", z.unknown(), { method: "POST", body: { content: "test" } });
-  expect(requests[0]?.url).toBe("https://discord.com/api/v9/users/@me");
-  expect(new Headers(requests[0]?.init.headers).get("authorization")).toBe("test-token-not-real");
-  expect(requests[1]?.init).toMatchObject({ method: "POST", body: '{"content":"test"}', redirect: "error" });
-});
-test("401 marks the account rejected and blocks subsequent requests", async () => {
+test("401 marks the account rejected and blocks subsequent requests, without echoing the body", async () => {
   let marked = 0;
-  let fetched = 0;
-  const rest = DiscordRest.create("test-token-not-real", {
-    fetch: async () => {
-      fetched++;
+  let sent = 0;
+  const rest = fakeRest(
+    () => {
+      sent++;
       return new Response("test-token-not-real", { status: 401 });
     },
-    rejected: async () => {
+    async () => {
       marked++;
       return Result.ok(undefined);
     },
-  });
+  );
   const result = await rest.request("read", "/users/@me", z.unknown());
   expect(result.isErr()).toBe(true);
   expect(JSON.stringify(result)).not.toContain("test-token-not-real");
   await rest.request("read again", "/users/@me", z.unknown());
   expect(marked).toBe(1);
-  expect(fetched).toBe(1);
+  expect(sent).toBe(1);
 });
-test("rate limits, network errors, bad JSON and schema failures are explicit, with no automatic write retries", async () => {
-  for (const fetch of [
-    async () => new Response("test-token-not-real", { status: 429 }),
-    async () => {
-      throw new Error("test-token-not-real");
-    },
-    async () => new Response("invalid"),
-    async () => Response.json({ id: 123 }),
+test("rate limits, no response, unreadable bodies and schema failures are explicit, with no automatic write retries", async () => {
+  for (const answer of [
+    () => new Response("test-token-not-real", { status: 429 }),
+    () => new Unreachable(),
+    () => new Response("invalid"),
+    () => ({ id: 123 }),
   ]) {
     let calls = 0;
-    const rest = make(async () => {
+    const rest = fakeRest(() => {
       calls++;
-      return fetch();
+      return answer();
     });
-    const result = await rest.request("send", "/channels/123/messages", z.object({ id: z.string() }), {
-      method: "POST",
-    });
+    const result = await rest.request("send", "/channels/123/messages", z.object({ id: z.string() }), { method: "POST" });
     expect(result.isErr()).toBe(true);
     expect(JSON.stringify(result)).not.toContain("test-token-not-real");
     expect(calls).toBe(1);
   }
 });
 test("204 is a successful empty response; rejection persistence errors are propagated", async () => {
-  expect(
-    (
-      await make(async () => new Response(null, { status: 204 })).request("delete", "/test", z.null(), {
-        method: "DELETE",
-      })
-    ).unwrap(),
-  ).toBeNull();
-  const rest = DiscordRest.create("test-token-not-real", {
-    fetch: async () => new Response(null, { status: 401 }),
-    rejected: async () => Result.err({ message: "Database unavailable; retry later." }),
-  });
-  expect((await rest.request("read", "/test", z.unknown())).match({ ok: () => "", err: (e) => e.message })).toContain(
-    "Database unavailable",
+  expect((await fakeRest(() => null).request("delete", "/test", z.null(), { method: "DELETE" })).unwrap()).toBeNull();
+  const rest = fakeRest(
+    () => new Response(null, { status: 401 }),
+    async () => Result.err({ message: "Database unavailable; retry later." }),
   );
+  expect((await rest.request("read", "/test", z.unknown())).match({ ok: () => "", err: (e) => e.message })).toContain("Database unavailable");
 });
 test("a 413 names Discord's upload limits", async () => {
-  const rest = make(async () => new Response(null, { status: 413 }));
-  const result = await rest.request("send message", "/channels/123/messages", z.unknown(), { method: "POST" });
+  const result = await fakeRest(() => new Response(null, { status: 413 })).request("send message", "/channels/123/messages", z.unknown(), { method: "POST" });
   expect(result.isErr() && result.error.message).toContain("Discord allows 10 MiB per file without Nitro");
 });
-test("a two-factor challenge (401, code 60003) names the ticket and methods without rejecting the login", async () => {
+test("a two-factor challenge that reaches the server does not sign the account out, and says to answer it in the client", async () => {
   let marked = 0;
-  const requests: RequestInit[] = [];
-  const rest = DiscordRest.create("test-token-not-real", {
-    fetch: async (_, init) => {
-      requests.push(init);
-      return requests.length === 1
-        ? Response.json(
-            {
-              message: "Two factor is required for this operation",
-              code: 60003,
-              mfa: { ticket: "test-ticket", methods: [{ type: "totp", backup_codes_allowed: true }, { type: "sms" }] },
-            },
-            { status: 401 },
-          )
-        : Response.json({ secret: "ok" });
-    },
-    rejected: async () => {
+  const rest = fakeRest(
+    () =>
+      Response.json(
+        { message: "Two factor is required for this operation", code: 60003, mfa: { ticket: "test-ticket", methods: [{ type: "totp" }] } },
+        { status: 401 },
+      ),
+    async () => {
       marked++;
       return Result.ok(undefined);
     },
-  });
+  );
   const challenged = await rest.request("reset secret", "/applications/1/reset", z.unknown(), { method: "POST" });
-  expect(challenged.isErr()).toBe(true);
-  if (challenged.isErr()) {
-    expect(challenged.error.mfa).toEqual({ ticket: "test-ticket", methods: ["totp", "sms"] });
-    expect(challenged.error.message).toContain("test-ticket");
-    expect(challenged.error.message).toContain("Nothing was changed");
-  }
+  expect(challenged.isErr() && challenged.error.message).toContain("dashboard");
+  expect(challenged.isErr() && challenged.error.message).toContain("Nothing was changed");
   expect(marked).toBe(0);
-  const retried = await rest.request("reset secret", "/applications/1/reset", z.unknown(), {
-    method: "POST",
-    headers: { "x-discord-mfa-authorization": "test-jwt" },
+});
+test("an invalid path is refused before anything is sent", async () => {
+  let sent = 0;
+  const rest = fakeRest(() => {
+    sent++;
+    return {};
   });
-  expect(retried.isOk()).toBe(true);
-  expect(new Headers(requests[1]?.headers).get("x-discord-mfa-authorization")).toBe("test-jwt");
+  for (const path of ["users/@me", "/users?x=1", "/users#x"]) expect((await rest.request("read", path, z.unknown())).isErr()).toBe(true);
+  expect(sent).toBe(0);
 });
 
 test("over a transport (the Discord client's own HTTP module), requests pass through unchanged and answers are read like fetch's", async () => {

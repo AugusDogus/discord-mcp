@@ -1,9 +1,8 @@
 import type { Result } from "better-result";
 import { DiscordRest, type RestTransport } from "@/lib/discord/rest";
-import type { ClientBrowserError } from "./launcher";
 
 /** The account's running Discord client, as ClientSession.call reaches it. */
-export type ClientCaller = { readonly call: (tool: string, args?: unknown) => Promise<Result<unknown, ClientBrowserError>> };
+export type ClientCaller = { readonly call: (tool: string, args?: unknown) => Promise<Result<unknown, { readonly message: string }>> };
 
 
 /**

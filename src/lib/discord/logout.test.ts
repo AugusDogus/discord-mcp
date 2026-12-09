@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Result } from "better-result";
 import { discordAccount } from "@/lib/db/app-schema";
 import { keySlot, oauthClient, oauthGrant, userKey } from "@/lib/db/vault-schema";
 import { VaultTesting, type TestDatabase } from "@/lib/vault/testing";
-import { DiscordAccountStore, type DiscordAccountKey, type DiscordCredentials } from "./account-store";
+import { DiscordAccountStore, type DiscordAccountKey } from "./account-store";
 import { DiscordAccountLease } from "./account-lease";
 import { DiscordLogout } from "./logout";
-import { DiscordRest } from "./rest";
+import { fakeRest } from "./testing/fake-service";
 
 let database: TestDatabase;
 beforeEach(async () => {
@@ -60,15 +59,15 @@ const setup = async (response: () => Response) => {
       stopped.push(key.accountId);
     },
     now: () => 1_000,
-    rest: (key: DiscordAccountKey, { token }: DiscordCredentials) =>
-      DiscordRest.create(token, {
-        fetch: async (url, init) => {
+    rest: (key: DiscordAccountKey) =>
+      fakeRest(
+        (path, options) => {
           expect(stopped).toContain(key.accountId);
-          calls.push({ url, method: init.method });
+          calls.push({ url: `https://discord.com/api/v9${path}`, method: options.method });
           return response();
         },
-        rejected: () => DiscordAccountStore.markRejected(database.db, key),
-      }),
+        () => DiscordAccountStore.markRejected(database.db, key),
+      ),
   };
   return { deps, calls, stopped, userId, first, second, foreign, config };
 };
@@ -122,11 +121,7 @@ test("an already rejected token still permits local logout; a remote outage pres
   expect((await grants()).every((grant) => grant.revokedAt === null)).toBe(true);
   const rejected = {
     ...h.deps,
-    rest: (_: DiscordAccountKey, { token }: DiscordCredentials) =>
-      DiscordRest.create(token, {
-        fetch: async () => new Response(null, { status: 401 }),
-        rejected: async () => Result.ok(null),
-      }),
+    rest: () => fakeRest(() => new Response(null, { status: 401 })),
   };
   expect((await DiscordLogout.run(rejected, keyOf(h.first))).isOk()).toBe(true);
   expect(await database.db.select().from(discordAccount)).toHaveLength(2);

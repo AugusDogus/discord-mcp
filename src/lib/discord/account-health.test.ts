@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { Result } from "better-result";
 import { DiscordAccountHealth, type AccountHealthDeps } from "./account-health";
 import { z } from "zod";
-import { DiscordRest } from "./rest";
+import { fakeRest, Unreachable } from "./testing/fake-service";
 
-const viaRest = (fetch: (url: string, init: RequestInit) => Promise<Response>) => () =>
-  DiscordRest.create("test-token-not-real", { fetch, rejected: async () => Result.ok(null) }).request("check the Discord login", "/users/@me", z.unknown());
+/** The open client's answer for the current user, as the health check reads it. */
+const viaRest = (respond: () => Promise<unknown>) => () => fakeRest(respond).request("check the Discord login", "/users/@me", z.unknown());
 
 const user = { id: "123", username: "test", globalName: null, discriminator: "0", avatar: null };
 const key = { userId: "123", accountId: "test-account" };
@@ -48,9 +48,7 @@ test("account health caches /users/@me for a minute and refreshes an expired pro
   expect((await DiscordAccountHealth.check(rejected, key)).unwrap()).toMatchObject({ kind: "login", account: { id: "test-account", status: "rejected" } });
   const offline = {
     ...deps,
-    currentUser: viaRest(async () => {
-      throw new Error("offline");
-    }),
+    currentUser: viaRest(async () => new Unreachable()),
   };
   expect((await DiscordAccountHealth.check(offline, key)).unwrap()).toMatchObject({
     kind: "connected",

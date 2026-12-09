@@ -1,16 +1,14 @@
 import { Result } from "better-result";
 import { z } from "zod";
-import type { GatewaySession } from "@/lib/discord/gateway";
-import type { SessionProvider } from "@/lib/discord/presence";
+import type { GatewaySession, SessionProvider } from "@/lib/discord/session-provider";
 import { DiscordRest, type DiscordApiError } from "@/lib/discord/rest";
 import type { ClientCaller } from "./client-transport";
-import type { ClientBrowserError } from "./launcher";
 
 export type ClientPresenceDeps = {
   /** How long the client stays online after an agent's write when "show me online" is on. */
   readonly onlineMs: number;
   /** Runs a bridge tool only if the account's client is already open; never starts one. */
-  readonly callIfOpen: (accountId: string, tool: string, args?: unknown) => Promise<Result<unknown, ClientBrowserError>>;
+  readonly callIfOpen: (accountId: string, tool: string, args?: unknown) => Promise<Result<unknown, { readonly message: string }>>;
   readonly setTimer: (run: () => void, ms: number) => { readonly cancel: () => void };
 };
 
@@ -37,7 +35,6 @@ const create = (deps: ClientPresenceDeps) => {
     stop: invisibleAgain,
     withSession: async <T>(
       accountId: string,
-      _token: string,
       online: boolean,
       action: (session: GatewaySession) => Promise<Result<T, DiscordApiError>>,
     ): Promise<Result<T, DiscordApiError>> => {
@@ -57,7 +54,7 @@ const create = (deps: ClientPresenceDeps) => {
               answer.isErr() ? `${answer.error.message} Nothing was sent.` : "The Discord client is not connected to Discord right now. Nothing was sent; try again in a moment.",
             ),
           );
-        return await action({ sessionId, alive: () => true, setStatus: () => undefined, close: () => undefined });
+        return await action({ sessionId });
       } finally {
         if (online) keepOnline(accountId);
       }

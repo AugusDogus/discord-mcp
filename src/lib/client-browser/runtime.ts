@@ -5,15 +5,13 @@ import { ClientSession, type ClientInput } from "./client-session";
 import { ClientLauncher } from "./launcher";
 
 /**
- * The process-wide client browser manager. Opt in with
- * DISCORD_MCP_CLIENT=vencord; otherwise tools keep using REST and no client
- * browser starts. Proof of concept: only discord_list_guilds uses it so far.
+ * The process-wide manager of each account's Discord client: the Discord web
+ * app with Vencord and the discord-mcp bridge, started on an agent's first
+ * call and closed after an idle time. Every tool runs through it.
  */
 const key = Symbol.for("discord-mcp.client-session");
 const presenceKey = Symbol.for("discord-mcp.client-presence");
 type ClientGlobal = typeof globalThis & { [key]?: ClientSession; [presenceKey]?: ClientPresence };
-
-const enabled = (env: Readonly<Record<string, string | undefined>> = process.env) => env.DISCORD_MCP_CLIENT?.trim() === "vencord";
 
 /** 90 to 240 seconds: long enough for an agent's burst of calls, and not the same every time. */
 const idleMs = () => 90_000 + Math.floor(Math.random() * 150_000);
@@ -31,15 +29,12 @@ const session = (): ClientSession => {
   return global[key];
 };
 
-/** A per-account client for DiscordService, or undefined when the client browser is off. */
-const forAccount = (accountId: string, token: string, userId: string) =>
-  enabled()
-    ? {
-        call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args),
-        /** The same browser's developer portal page, for application tools. */
-        portal: { call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args, "portal") },
-      }
-    : undefined;
+/** An account's Discord client for DiscordService, started on its first call. */
+const forAccount = (accountId: string, token: string, userId: string) => ({
+  call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args),
+  /** The same browser's developer portal page, for application tools. */
+  portal: { call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args, "portal") },
+});
 
 /** Interactions and "show me online" through each account's client; online lasts three minutes after a write. */
 const presence = (): ClientPresence => {
@@ -60,11 +55,11 @@ const presence = (): ClientPresence => {
 const stop = (accountId: string) => {
   const global: ClientGlobal = globalThis;
   if (global[key] !== undefined) void global[key].forget(accountId);
-  else if (enabled()) void ClientLauncher.fromEnv().forget(accountId);
+  else void ClientLauncher.fromEnv().forget(accountId);
 };
 
-/** Where the login browser should leave its profile for this account's client, or null when the client browser is off. */
-const handoffDir = (accountId: string) => (enabled() ? ClientLauncher.handoffDir(ClientLauncher.profileRoot(process.env), accountId) : null);
+/** Where the login browser leaves its profile for this account's client (null for an invalid account id). */
+const handoffDir = (accountId: string) => ClientLauncher.handoffDir(ClientLauncher.profileRoot(process.env), accountId);
 
 /** Runs a bridge tool on the account's client only if it is already open (null otherwise); never starts one. */
 const ifOpen = (accountId: string, tool: string, args?: unknown) => {
@@ -96,4 +91,4 @@ const input = (accountId: string, event: ClientInput) => {
   return global[key] === undefined ? Promise.resolve(Result.ok(false)) : global[key].input(accountId, event);
 };
 
-export const ClientBrowserRuntime = { enabled, forAccount, presence, ifOpen, prompts, screenshot, input, stop, handoffDir } as const;
+export const ClientBrowserRuntime = { forAccount, presence, ifOpen, prompts, screenshot, input, stop, handoffDir } as const;

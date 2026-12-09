@@ -11,7 +11,7 @@ import { DiscordInteractions } from "./interactions";
 import type { DiscordMemory } from "./memory";
 import type { MfaInput } from "./mfa";
 import { DiscordPoll, type PollInput } from "./poll";
-import type { SessionProvider } from "./presence";
+import type { SessionProvider } from "./session-provider";
 import { DiscordRest, type DiscordApiError } from "./rest";
 import { DiscordRoles, type RoleUpdate } from "./roles";
 
@@ -62,7 +62,7 @@ const SUPPRESS_NOTIFICATIONS = 4096;
 const byNewest = (a: { id: string }, b: { id: string }) => (BigInt(b.id) > BigInt(a.id) ? 1 : BigInt(b.id) < BigInt(a.id) ? -1 : 0);
 
 const create = ({ rest, portalRest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
-  const { record, token } = credentials;
+  const { record } = credentials;
   const fail = (operation: string, message: string) => Result.err(DiscordRest.error(operation, null, message));
   /** Reads from the Discord client's own memory; no request is sent. */
   const read = async <T>(operation: string, tool: string, args: unknown, schema: z.ZodType<T>): Promise<Result<T, DiscordApiError>> => {
@@ -124,7 +124,7 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
       : fail(operation, `Set confirm to true after reviewing the target and consequences. Nothing was changed.`);
   const write = async <T>(action: () => Promise<Result<T, DiscordApiError>>): Promise<Result<T, DiscordApiError>> => {
     if (!record.presenceOnWrite) return action();
-    const result = await sessions.withSession(record.id, token, true, action);
+    const result = await sessions.withSession(record.id, true, action);
     if (result.isErr() && result.error.status === 401) {
       const marked = await rejected();
       if (marked.isErr())
@@ -173,7 +173,7 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
   const interactions = DiscordInteractions.create(
     rest,
     sessions,
-    { accountId: record.id, token, online: record.presenceOnWrite },
+    { accountId: record.id, online: record.presenceOnWrite },
     rejected,
     {
       channel: (operation: string, channelId: string) => channelOf(operation, channelId),

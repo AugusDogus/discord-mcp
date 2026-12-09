@@ -12,6 +12,8 @@ export type LoginBrowserDeps = {
   readonly save: (userId: string, login: { readonly token: string; readonly user: DiscordUser }, signal: AbortSignal) => Promise<Result<{ readonly id: string }, { readonly message: string }>>;
   /** Where to keep the logged-in profile for the saved account's client browser, or null to delete it. */
   readonly handoff: (accountId: string) => string | null;
+  /** After a login is saved and its browser closed: e.g. confirm it through the account's Discord client. */
+  readonly loggedIn?: (account: { readonly userId: string; readonly accountId: string }, login: { readonly token: string; readonly user: DiscordUser }) => void;
   readonly now: () => number;
   readonly idleMs: number;
   /** How long no QR, scan or captcha may be seen before the live browser is shown. */
@@ -148,7 +150,9 @@ const create = (deps: LoginBrowserDeps) => {
           if (verified.isErr()) return fail(current, new LoginBrowserError({ reason: "verify", message: verified.error.message }));
           const saved = await deps.save(current.userId, { token: report.token, user: verified.value }, current.controller.signal);
           if (saved.isErr()) return fail(current, new LoginBrowserError({ reason: "save", message: saved.error.message }));
-          return finish(current, { stage: "loggedIn" }, deps.handoff(saved.value.id) ?? undefined);
+          const finished = await finish(current, { stage: "loggedIn" }, deps.handoff(saved.value.id) ?? undefined);
+          if (finished.isOk()) deps.loggedIn?.({ userId: current.userId, accountId: saved.value.id }, { token: report.token, user: verified.value });
+          return finished;
         }
       }
     }),

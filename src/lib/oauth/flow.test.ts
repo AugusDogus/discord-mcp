@@ -4,10 +4,9 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { discordAccount } from "@/lib/db/app-schema";
 import { keySlot, oauthGrant } from "@/lib/db/vault-schema";
-import { Result } from "better-result";
 import { DiscordAccountStore } from "@/lib/discord/account-store";
 import { DiscordLogout } from "@/lib/discord/logout";
-import { DiscordRest } from "@/lib/discord/rest";
+import { fakeRest } from "@/lib/discord/testing/fake-service";
 import { SecretBox } from "@/lib/secret-box";
 import { Dek } from "@/lib/vault/dek";
 import { KeySlot } from "@/lib/vault/key-slot";
@@ -813,7 +812,7 @@ describe("Discord account choice", () => {
       {
         db: h.ctx.db,
         credentials: (key) => DiscordAccountStore.credentialsWith(h.ctx.db, h.ctx.vault, key),
-        rest: (_, { token }) => DiscordRest.create(token, { fetch: async () => new Response(null, { status: 204 }), rejected: async () => Result.ok(null) }),
+        rest: () => fakeRest(() => null),
         stop: () => {},
         now: h.clock.now,
       },

@@ -2,11 +2,11 @@ import { randomBytes } from "node:crypto";
 import { Result } from "better-result";
 import { z } from "zod";
 import { DiscordApiSchema } from "./api-schema";
-import type { SessionProvider } from "./presence";
+import type { SessionProvider } from "./session-provider";
 import { DiscordRest, type DiscordApiError } from "./rest";
 import { DiscordSlashCommand } from "./slash-command";
 
-export type InteractionAccount = { readonly accountId: string; readonly token: string; readonly online: boolean };
+export type InteractionAccount = { readonly accountId: string; readonly online: boolean };
 const component: z.ZodType<Component> = z.lazy(() =>
   z.object({
     type: z.number(),
@@ -47,7 +47,7 @@ const create = (
   lookups: InteractionLookups,
 ) => {
   const send = async (body: Record<string, unknown>) => {
-    const result = await sessions.withSession(account.accountId, account.token, account.online, async (session) => {
+    const result = await sessions.withSession(account.accountId, account.online, async (session) => {
       const nonce = (
         ((BigInt(Date.now()) - 1420070400000n) << 22n) |
         BigInt(randomBytes(3).readUIntBE(0, 3) & 0x3fffff)
