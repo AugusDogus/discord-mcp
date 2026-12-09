@@ -54,6 +54,7 @@ const summarize = (guild: DiscordGuild, userId: string) => {
     id: guild.id,
     name: guild.name,
     icon: guild.icon ?? null,
+    memberCount: guild.approximate_member_count ?? null,
     features,
     ...standing,
     discoverable: web !== null,

@@ -23,7 +23,7 @@ import definePlugin from "@utils/types";
 import type { Channel, CloudUpload as CloudUploadType, Role, User } from "@vencord/discord-types";
 import { CloudUploadPlatform } from "@vencord/discord-types/enums";
 import { findLazy } from "@webpack";
-import { AuthenticationStore, ChannelStore, FluxDispatcher, GuildRoleStore, GuildStore, PermissionsBits, PermissionStore, RestAPI, SelfPresenceStore, UserSettingsProtoStore, UserStore, UserUtils } from "@webpack/common";
+import { AuthenticationStore, ChannelStore, FluxDispatcher, GuildMemberCountStore, GuildRoleStore, GuildStore, PermissionsBits, PermissionStore, RestAPI, SelfPresenceStore, UserSettingsProtoStore, UserStore, UserUtils } from "@webpack/common";
 
 const CloudUpload: typeof CloudUploadType = findLazy(m => m.prototype?.trackUploadFinished);
 
@@ -266,6 +266,7 @@ const tools: Record<string, (args: unknown) => unknown> = {
             owner_id: guild.ownerId,
             features: [...guild.features],
             permissions: PermissionStore.getGuildPermissions(guild).toString(),
+            approximate_member_count: GuildMemberCountStore.getMemberCount(guild.id) ?? null,
         })),
     request,
     send,
