@@ -221,23 +221,29 @@ const create = (deps: ClientSessionDeps) => {
     if (created.isErr()) return created;
     const target = z.object({ targetId: z.string() }).safeParse(created.value);
     if (!target.success) return Result.err(bridgeError("The browser did not open the developer portal."));
+    // A portal that does not get ready is closed, so the next attempt starts clean.
+    const abandon = async (error: ClientBrowserError) => {
+      await session.browser.cdp.send("Target.closeTarget", { targetId: target.data.targetId });
+      return Result.err(error);
+    };
     const attached = await step("Target.attachToTarget", { targetId: target.data.targetId, flatten: true });
-    if (attached.isErr()) return attached;
+    if (attached.isErr()) return abandon(attached.error);
     const attachment = z.object({ sessionId: z.string() }).safeParse(attached.value);
-    if (!attachment.success) return Result.err(bridgeError("The browser did not attach to the developer portal."));
+    if (!attachment.success) return abandon(bridgeError("The browser did not attach to the developer portal."));
     const deadline = deps.now() + deps.readyTimeoutMs;
     for (;;) {
       const installed = await session.browser.cdp.send("Runtime.evaluate", { expression: PortalBridge.install, returnByValue: true }, attachment.data.sessionId);
       const state = installed.isOk() ? z.object({ result: z.object({ value: portalReadySchema }) }).safeParse(installed.value) : null;
-      if (state?.success && state.data.result.value.ready) {
-        if (!state.data.result.value.loggedIn)
-          return Result.err(new ClientBrowserError({ reason: "login", message: "The developer portal opened logged out. Nothing was sent; try again, or log in to the account again from the dashboard." }));
+      const ready = state?.success ? state.data.result.value : null;
+      if (ready?.ready && ready.loggedIn) {
         session.portal = attachment.data.sessionId;
         return Result.ok(attachment.data.sessionId);
       }
       if (deps.now() >= deadline)
-        return Result.err(
-          bridgeError(`The developer portal did not load within ${Math.round(deps.readyTimeoutMs / 1000)} seconds, or Discord changed it so the discord-mcp portal bridge no longer finds its HTTP module. Nothing was sent.`),
+        return abandon(
+          ready?.ready
+            ? new ClientBrowserError({ reason: "login", message: "The developer portal stayed logged out. Nothing was sent; try again, or log in to the account again from the dashboard." })
+            : bridgeError(`The developer portal did not load within ${Math.round(deps.readyTimeoutMs / 1000)} seconds, or Discord changed it so the discord-mcp portal bridge no longer finds its HTTP module. Nothing was sent.`),
         );
       await deps.sleep(deps.pollMs);
     }
