@@ -41,6 +41,9 @@ class Held {
 
 /** Resolves the running request's wait when Discord's HTTP module opens a captcha or two-factor prompt. */
 let verificationOpened: ((kind: Verification) => void) | null = null;
+/** Prompts still waiting for the user, until their request finishes or is cancelled. */
+const openPrompts = new Map<number, Verification>();
+let nextPrompt = 0;
 
 const METHODS = { GET: "get", POST: "post", PATCH: "patch", PUT: "put", DELETE: "del" } as const;
 type RequestArgs = {
@@ -107,7 +110,12 @@ const request = async (args: unknown) => {
     try {
         return await Promise.race([
             sent,
-            prompted.then(verification => new Held({ kind: "verification", verification }, VERIFICATION_HOLD_MS)),
+            prompted.then(verification => {
+                const id = nextPrompt++;
+                openPrompts.set(id, verification);
+                void sent.finally(() => openPrompts.delete(id));
+                return new Held({ kind: "verification", verification }, VERIFICATION_HOLD_MS);
+            }),
         ]);
     } finally {
         verificationOpened = null;
@@ -135,6 +143,8 @@ const tools: Record<string, (args: unknown) => unknown> = {
             ? null
             : { id: user.id, username: user.username, global_name: user.globalName ?? null, discriminator: user.discriminator, avatar: user.avatar ?? null };
     },
+    /** Captcha or two-factor prompts the client is showing for discord-mcp's requests. */
+    prompts: () => ({ open: [...openPrompts.values()] }),
     /** This connection's gateway session, for interactions. */
     session: () => ({ sessionId: AuthenticationStore.getSessionId() ?? null }),
     /** Online for an agent's write ("show me online"), or back to invisible. The saved status still applies when online. */

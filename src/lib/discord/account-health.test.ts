@@ -70,6 +70,6 @@ test("with the Discord client closed, health is not checked rather than calling 
     verified: async () => Result.ok(null),
   };
   const health = (await DiscordAccountHealth.check(deps, key)).unwrap();
-  expect(health).toMatchObject({ kind: "connected", health: "unknown" });
+  expect(health).toMatchObject({ kind: "connected", health: "idle" });
   expect(health.kind === "connected" && health.message).toContain("next");
 });

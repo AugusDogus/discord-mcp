@@ -13,7 +13,8 @@ export type AccountHealth =
   | {
       readonly kind: "connected";
       readonly account: DiscordAccountRecord;
-      readonly health: "verified" | "unknown";
+      /** `idle`: the account's Discord client is closed, so its login is checked the next time it is used. */
+      readonly health: "verified" | "unknown" | "idle";
       readonly message?: string;
     };
 export type AccountHealthDeps = {
@@ -41,7 +42,7 @@ const check = async (
     return Result.ok({
       kind: "connected",
       account: record,
-      health: "unknown",
+      health: "idle",
       message: "Not checked now: the account's Discord client is closed. It is checked the next time an agent uses this account.",
     });
   if (response.isErr())
