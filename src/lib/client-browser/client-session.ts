@@ -98,7 +98,10 @@ const create = (deps: ClientSessionDeps) => {
   /** Evaluates a bridge call on one page and reads its JSON answer; null when the bridge is not loaded there. */
   const evaluateOn = async (browser: ClientBrowser, sessionId: string, expression: string, tool: string) => {
     const sent = await browser.cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (sent.isErr()) return Result.err(fromCdp("bridge", `Could not reach the Discord client for "${tool}".`)(sent.error));
+    if (sent.isErr())
+      return Result.err(
+        fromCdp("bridge", `The Discord client did not finish "${tool}"; anything it was sending may still go through, so check Discord before retrying.`)(sent.error),
+      );
     const parsed = evaluateSchema.safeParse(sent.value);
     if (!parsed.success || parsed.data.exceptionDetails !== undefined)
       return Result.err(bridgeError(`The Discord client threw while running "${tool}". Nothing was sent by this tool.`));

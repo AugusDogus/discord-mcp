@@ -221,7 +221,8 @@ const send = (args: unknown) => {
         ...(isPoll(args.poll) ? { poll: args.poll } : {}),
         ...(uploads.length > 0 ? { attachmentsToUpload: uploads } : {}),
     };
-    return settled(sendMessage(args.channelId, { content: args.content }, true, options));
+    // Don't wait for the channel's history to load: the client never opens it, as its chat box would have.
+    return settled(sendMessage(args.channelId, { content: args.content }, false, options));
 };
 
 /** A protobuf wrapper's value (StringValue, UInt64Value, BoolValue), or null when unset. */
