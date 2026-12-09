@@ -39,7 +39,7 @@ const settings = (privacy?: { swpMessagePromotionOptedOut: { value: boolean } },
 const forbidden = () => new Response(null, { status: 403 });
 
 test("list guilds decodes permissions, ownership, discoverability and guild-level Web Presence", async () => {
-  const h = serviceHarness([guilds, guilds]);
+  const h = serviceHarness([], false, { listGuilds: guilds });
   const all = (await h.service.listGuilds()).unwrap();
   expect(all.map(({ id, permissions, owner, administrator, manageGuild, canChangeWebPresence, discoverable, webPresence }) => ({
     id, permissions, owner, administrator, manageGuild, canChangeWebPresence, discoverable, webPresence,
@@ -53,7 +53,7 @@ test("list guilds decodes permissions, ownership, discoverability and guild-leve
   expect(administrable.map((guild) => guild.id)).toEqual(["1", "2"]);
 });
 test("an owner_id match counts as ownership when Discord omits owner, and a missing bitfield grants nothing", async () => {
-  const h = serviceHarness([[{ id: "5", name: "Mine", owner_id: "123" }, { id: "6", name: "Bare" }]]);
+  const h = serviceHarness([], false, { listGuilds: [{ id: "5", name: "Mine", owner_id: "123" }, { id: "6", name: "Bare" }] });
   const [mine, bare] = (await h.service.listGuilds()).unwrap();
   expect(mine).toMatchObject({ owner: true, administrator: true, permissions: null });
   expect(bare).toMatchObject({ owner: false, administrator: false, manageGuild: false, permissions: null });

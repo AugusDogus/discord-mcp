@@ -45,14 +45,63 @@ export type DiscordServiceDeps = {
   readonly sessions: SessionProvider;
   readonly credentials: DiscordCredentials;
   readonly rejected: () => Promise<Result<unknown, { readonly message: string }>>;
-  /** The account's Discord web client (DISCORD_MCP_CLIENT=vencord); tools that support it read its state instead of calling REST. */
-  readonly client?: DiscordClient;
+  /** The account's Discord web client: reads come from its memory, and its own actions send messages. */
+  readonly client: DiscordClient;
 };
 export type DiscordClient = { readonly call: (tool: string, args?: unknown) => Promise<Result<unknown, { readonly message: string }>> };
+
+/** The client's page size for message history, which tools also use. */
+const MESSAGE_PAGE = 50;
+const MENTION = /<@[!&]?\d+>|@everyone|@here/;
+/** Silent messages: Discord's SUPPRESS_NOTIFICATIONS flag. */
+const SUPPRESS_NOTIFICATIONS = 4096;
+const byNewest = (a: { id: string }, b: { id: string }) => (BigInt(b.id) > BigInt(a.id) ? 1 : BigInt(b.id) < BigInt(a.id) ? -1 : 0);
 
 const create = ({ rest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
   const { record, token } = credentials;
   const fail = (operation: string, message: string) => Result.err(DiscordRest.error(operation, null, message));
+  /** Reads from the Discord client's own memory; no request is sent. */
+  const read = async <T>(operation: string, tool: string, args: unknown, schema: z.ZodType<T>): Promise<Result<T, DiscordApiError>> => {
+    const answer = await client.call(tool, args);
+    if (answer.isErr()) return fail(operation, answer.error.message);
+    const parsed = schema.safeParse(answer.value);
+    return parsed.success
+      ? Result.ok(parsed.data)
+      : fail(operation, `The Discord client returned an unexpected shape for "${operation}". The discord-mcp bridge may need updating for this Discord version.`);
+  };
+  /** Runs one of the Discord client's own actions and reads its outcome like a request's. */
+  const act = <T>(operation: string, tool: string, args: unknown, schema: z.ZodType<T>) =>
+    rest.run(operation, schema, async () => {
+      const answer = await client.call(tool, args);
+      if (answer.isErr()) return { kind: "client", message: answer.error.message };
+      const parsed = DiscordRest.outcomeSchema.safeParse(answer.value);
+      return parsed.success
+        ? parsed.data
+        : { kind: "client", message: "The Discord client gave an unexpected answer, so the result is unknown. Check Discord before retrying." };
+    });
+  /** A known value, or `missing` as the error when the client has none. */
+  const known = <T>(operation: string, found: Result<T | null, DiscordApiError>, missing: string): Result<T, DiscordApiError> =>
+    found.isErr() ? Result.err(found.error) : found.value === null ? Result.err(DiscordRest.error(operation, null, missing)) : Result.ok(found.value);
+  const channelOf = async (operation: string, channelId: string) =>
+    known(
+      operation,
+      await read(operation, "channel", { channelId }, Api.channel.nullable()),
+      "The Discord client does not know this channel. Check its ID and that the account can see it. Nothing was sent.",
+    );
+  /** One message, fetched the way the client fetches one: the page of one around it. */
+  const messageById = async <T extends { id: string }>(operation: string, channelId: string, messageId: string, schema: z.ZodType<T>) => {
+    const page = await rest.request(operation, `/channels/${channelId}/messages`, z.array(schema), {
+      query: new URLSearchParams({ limit: "1", around: messageId }),
+    });
+    if (page.isErr()) return page;
+    const found = page.value.find((item) => item.id === messageId);
+    return found === undefined
+      ? Result.err(DiscordRest.error(operation, 404, `Could not ${operation}: the message was not found. Check its ID and the account's access.`))
+      : Result.ok(found);
+  };
+  /** Allowed mentions as the client sends them, except that an agent's message pings no one unless asked. */
+  const mentionsFor = (content: string, allowMentions: boolean, reply: boolean) =>
+    allowMentions ? null : MENTION.test(content) ? { parse: [], replied_user: false } : reply ? { parse: ["users", "roles", "everyone"], replied_user: false } : null;
   const confirmed = (value: boolean, operation: string) =>
     value
       ? null
@@ -68,7 +117,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
     return result;
   };
   const ownMessage = async (channelId: string, messageId: string) => {
-    const message = await rest.request("read own message", `/channels/${channelId}/messages/${messageId}`, Api.message);
+    const message = await messageById("read own message", channelId, messageId, Api.message);
     if (message.isErr()) return message;
     return message.value.author.id === record.user.id
       ? message
@@ -78,9 +127,11 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
   const pollVoters = async (channelId: string, messageId: string, answerId: number) => {
     const voters: { id: string; username: string; globalName: string | null }[] = [];
     for (;;) {
+      // The client's query: limit, after, and the vote reaction type.
       const query = new URLSearchParams({ limit: "100" });
       const last = voters.at(-1);
       if (last) query.set("after", last.id);
+      query.set("type", "2");
       const page = await rest.request(
         "list poll voters",
         `/channels/${channelId}/polls/${messageId}/answers/${answerId}`,
@@ -95,16 +146,8 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
     }
   };
   const applications = DiscordApplications.create(rest, write);
-  /** From the web client's own stores when it runs, else from REST. */
-  const guildList = async () => {
-    if (client === undefined) return DiscordGuilds.list(rest);
-    const answer = await client.call("listGuilds");
-    if (answer.isErr()) return Result.err(DiscordRest.error("list guilds", null, answer.error.message));
-    const parsed = z.array(Api.guild).safeParse(answer.value);
-    return parsed.success
-      ? Result.ok(parsed.data)
-      : Result.err(DiscordRest.error("list guilds", null, "The Discord client returned guilds in an unexpected shape. The discord-mcp bridge may need updating for this Discord version."));
-  };
+  /** From the client's own stores, with its own permission computation. */
+  const guildList = () => read("list guilds", "listGuilds", null, z.array(Api.guild));
   const listGuilds = async (options: { onlyAdministrable?: boolean } = {}) => {
     const guilds = await guildList();
     if (guilds.isErr()) return guilds;
@@ -116,6 +159,10 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
     sessions,
     { accountId: record.id, token, online: record.presenceOnWrite },
     rejected,
+    {
+      channel: (operation: string, channelId: string) => channelOf(operation, channelId),
+      message: (operation: string, channelId: string, messageId: string) => messageById(operation, channelId, messageId, Api.message),
+    },
   );
   return {
     getAccount: async () =>
@@ -126,30 +173,52 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
         presenceOnWrite: record.presenceOnWrite,
       }),
     listGuilds,
-    listGuildChannels: (guildId: string) =>
-      rest.request("list guild channels", `/guilds/${guildId}/channels`, z.array(Api.channel)),
-    listPrivateChannels: () => rest.request("list DMs", "/users/@me/channels", z.array(Api.channel)),
-    openDm: (userId: string) =>
-      write(() =>
-        rest.request("open DM", "/users/@me/channels", Api.channel, { method: "POST", body: { recipient_id: userId } }),
+    listGuildChannels: async (guildId: string) =>
+      known(
+        "list guild channels",
+        await read("list guild channels", "guildChannels", { guildId }, z.array(Api.channel).nullable()),
+        "The account is not in that guild. Check the guild ID with discord_list_guilds.",
       ),
-    getUser: (userId: string) => rest.request("get user", `/users/${userId}`, Api.user),
-    fetchMessages: (channelId: string, limit: number, before?: string, after?: string) => {
-      const query = new URLSearchParams({ limit: String(limit) });
-      if (before) query.set("before", before);
-      if (after) query.set("after", after);
-      return rest.request("fetch messages", `/channels/${channelId}/messages`, z.array(Api.serializedMessage), {
-        query,
-      });
+    listPrivateChannels: () => read("list DMs", "privateChannels", null, z.array(Api.channel)),
+    openDm: async (userId: string) => {
+      // The client reuses a DM it already has instead of asking Discord again.
+      const existing = await read("open DM", "dmWith", { userId }, Api.channel.nullable());
+      if (existing.isErr()) return existing;
+      if (existing.value !== null) return Result.ok(existing.value);
+      return write(() =>
+        rest.request("open DM", "/users/@me/channels", Api.channel, { method: "POST", body: { recipients: [userId] } }),
+      );
     },
-    fetchMessage: (channelId: string, messageId: string) =>
-      rest.request("fetch message", `/channels/${channelId}/messages/${messageId}`, Api.serializedMessage),
+    getUser: async (userId: string) => {
+      const user = await read("get user", "user", { userId }, Api.user.nullable());
+      if (user.isErr()) return user;
+      return user.value === null ? Result.err(DiscordRest.error("get user", 404, "Could not get user: Discord has no user with that ID.")) : Result.ok(user.value);
+    },
+    /** Pages of 50 like the client's history loads; returns the `limit` messages nearest the cursor, newest first. */
+    fetchMessages: async (channelId: string, limit: number, before?: string, after?: string) => {
+      const collected = new Map<string, z.infer<typeof Api.serializedMessage>>();
+      let cursor = after ?? before;
+      for (let pages = 0; collected.size < limit && pages < Math.ceil(limit / MESSAGE_PAGE) + 1; pages++) {
+        const query = new URLSearchParams();
+        if (cursor !== undefined) query.set(after !== undefined ? "after" : "before", cursor);
+        query.set("limit", String(MESSAGE_PAGE));
+        const page = await rest.request("fetch messages", `/channels/${channelId}/messages`, z.array(Api.serializedMessage), { query });
+        if (page.isErr()) return page;
+        for (const item of page.value) collected.set(item.id, item);
+        if (page.value.length < MESSAGE_PAGE) break;
+        const sorted = [...page.value].sort(byNewest);
+        cursor = after !== undefined ? sorted[0]?.id : sorted.at(-1)?.id;
+      }
+      const newestFirst = [...collected.values()].sort(byNewest);
+      return Result.ok(after !== undefined ? newestFirst.slice(-limit) : newestFirst.slice(0, limit));
+    },
+    fetchMessage: (channelId: string, messageId: string) => messageById("fetch message", channelId, messageId, Api.serializedMessage),
     searchMessages: async (scope: SearchScope, input: MessageSearch) => {
       let path: string;
       const query = new URLSearchParams();
       if (scope.kind === "guild") path = `/guilds/${scope.guildId}/messages/search`;
       else {
-        const channel = await rest.request("get search channel", `/channels/${scope.channelId}`, Api.channel);
+        const channel = await channelOf("search messages", scope.channelId);
         if (channel.isErr()) return channel;
         query.set("channel_id", scope.channelId);
         path = channel.value.guild_id
@@ -186,45 +255,35 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
     },
     sendMessage: (channelId: string, input: SendMessage) => {
       const files = input.attachments ?? [];
-      const content = input.content?.trim() ? input.content : undefined;
-      if (content === undefined && files.length === 0)
+      const content = input.content?.trim() ? (input.content ?? "") : "";
+      if (content === "" && files.length === 0)
         return Promise.resolve(
           fail("send message", "A message needs text content or at least one attachment. Nothing was sent."),
         );
       return write(() =>
-        rest.request("send message", `/channels/${channelId}/messages`, Api.serializedMessage, {
-          method: "POST",
-          body: {
-            ...(content === undefined ? {} : { content }),
-            allowed_mentions: input.allowMentions
-              ? { parse: ["users", "roles", "everyone"], replied_user: true }
-              : { parse: [], replied_user: false },
-            ...(input.replyToMessageId
-              ? {
-                  message_reference: {
-                    message_id: input.replyToMessageId,
-                    channel_id: channelId,
-                    fail_if_not_exists: true,
-                  },
-                }
-              : {}),
-            ...(input.silent ? { flags: 4096 } : {}),
-            ...(files.length ? { attachments: files.map((file, index) => ({ id: index, filename: file.filename })) } : {}),
-          },
-          files,
-        }),
+        act("send message", "send", {
+          channelId,
+          content,
+          replyToMessageId: input.replyToMessageId ?? null,
+          allowedMentions: mentionsFor(content, input.allowMentions ?? false, input.replyToMessageId !== undefined),
+          flags: input.silent ? SUPPRESS_NOTIFICATIONS : 0,
+          poll: null,
+          files: files.map((file) => ({ filename: file.filename, base64: Buffer.from(file.bytes).toString("base64") })),
+        }, Api.serializedMessage),
       );
     },
     createPoll: async (channelId: string, input: CreatePoll) => {
+      const content = input.content?.trim() ? (input.content ?? "") : "";
       const sent = await write(() =>
-        rest.request("create poll", `/channels/${channelId}/messages`, Api.serializedMessage, {
-          method: "POST",
-          body: {
-            ...(input.content?.trim() ? { content: input.content } : {}),
-            allowed_mentions: { parse: [], replied_user: false },
-            poll: DiscordPoll.request(input),
-          },
-        }),
+        act("create poll", "send", {
+          channelId,
+          content,
+          replyToMessageId: null,
+          allowedMentions: mentionsFor(content, false, false),
+          flags: 0,
+          poll: DiscordPoll.request(input),
+          files: [],
+        }, Api.serializedMessage),
       );
       if (sent.isErr() || sent.value.poll !== null) return sent;
       return fail(
@@ -233,11 +292,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       );
     },
     getPollResults: async (channelId: string, messageId: string, includeVoters: boolean) => {
-      const found = await rest.request(
-        "read poll",
-        `/channels/${channelId}/messages/${messageId}`,
-        Api.serializedMessage,
-      );
+      const found = await messageById("read poll", channelId, messageId, Api.serializedMessage);
       if (found.isErr()) return found;
       const { poll, url } = found.value;
       if (poll === null) return fail("read poll results", "This message has no poll. Check the message ID.");
@@ -271,7 +326,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       return write(() =>
         rest.request("edit own message", `/channels/${channelId}/messages/${messageId}`, Api.serializedMessage, {
           method: "PATCH",
-          body: { content, allowed_mentions: { parse: [], replied_user: false } },
+          body: { content },
         }),
       );
     },
@@ -293,29 +348,38 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       write(() =>
         rest.request(
           "add reaction",
-          `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
+          `/channels/${channelId}/messages/${messageId}/reactions/${emoji}/@me`,
           z.null().transform(() => ({ reacted: true, channelId, messageId, emoji })),
-          { method: "PUT" },
+          { method: "PUT", query: new URLSearchParams({ location: "Message", type: "0" }) },
         ),
       ),
     removeOwnReaction: (channelId: string, messageId: string, emoji: string) =>
       write(() =>
         rest.request(
           "remove own reaction",
-          `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
+          `/channels/${channelId}/messages/${messageId}/reactions/${emoji}/0/@me`,
           z.null().transform(() => ({ removed: true, channelId, messageId, emoji })),
-          { method: "DELETE" },
+          { method: "DELETE", query: new URLSearchParams({ location: "Message", burst: "false" }) },
         ),
       ),
-    createThread: (channelId: string, messageId: string, name: string) =>
-      write(() =>
+    createThread: async (channelId: string, messageId: string, name: string) => {
+      const channel = await channelOf("create thread", channelId);
+      if (channel.isErr()) return channel;
+      return write(() =>
         rest.request("create thread", `/channels/${channelId}/messages/${messageId}/threads`, Api.channel, {
           method: "POST",
-          body: { name },
+          body: {
+            name,
+            // An announcement channel's threads are announcement threads; others are public.
+            type: channel.value.type === 5 ? 10 : 11,
+            auto_archive_duration: channel.value.default_auto_archive_duration ?? 4320,
+            location: "Message",
+          },
         }),
-      ),
+      );
+    },
     updateThread: async (threadId: string, options: { name?: string; archived?: boolean; locked?: boolean }) => {
-      const thread = await rest.request("get thread", `/channels/${threadId}`, Api.channel);
+      const thread = await channelOf("update thread", threadId);
       if (thread.isErr()) return thread;
       if (![10, 11, 12].includes(thread.value.type))
         return fail("update thread", "The channel is not a thread. Nothing was changed.");
@@ -337,19 +401,40 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
         return Promise.resolve(
           fail("join guild", "Use a Discord invite code or a discord.gg invite URL. Nothing was sent."),
         );
-      return write(() =>
-        rest.request(
+      return write(async () => {
+        // The client resolves an invite before accepting it, and accepts with its gateway session.
+        const invite = await rest.request(
+          "resolve invite",
+          `/invites/${code}`,
+          z.object({ guild: Api.guild.optional(), channel: Api.channel.optional() }),
+          { query: new URLSearchParams({ inputValue: code, with_counts: "true", with_expiration: "true", with_permissions: "true" }) },
+        );
+        if (invite.isErr()) return invite;
+        const session = await read("join guild", "session", null, z.object({ sessionId: z.string().nullable() }));
+        if (session.isErr()) return session;
+        if (session.value.sessionId === null)
+          return fail("join guild", "The Discord client is not connected to Discord right now. Nothing was sent; try again in a moment.");
+        return rest.request(
           "join guild",
           `/invites/${code}`,
           z.object({ guild: Api.guild.optional(), channel: Api.channel.optional() }),
-          { method: "POST", body: {} },
-        ),
-      );
+          {
+            method: "POST",
+            body: { session_id: session.value.sessionId },
+            context: {
+              location: "Join Guild",
+              location_guild_id: invite.value.guild?.id,
+              location_channel_id: invite.value.channel?.id,
+              location_channel_type: invite.value.channel?.type,
+            },
+          },
+        );
+      });
     },
     leaveGuild: async (guildId: string, confirm: boolean) => {
       const denied = confirmed(confirm, "leave guild");
       if (denied) return denied;
-      const guild = await rest.request("get guild", `/guilds/${guildId}`, Api.guild);
+      const guild = known("leave guild", await read("leave guild", "guild", { guildId }, Api.guild.nullable()), "The account is not in that guild. Nothing was changed.");
       if (guild.isErr()) return guild;
       if (guild.value.owner_id === record.user.id || guild.value.owner)
         return fail(
@@ -361,7 +446,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
           "leave guild",
           `/users/@me/guilds/${guildId}`,
           z.null().transform(() => ({ left: true, guildId, name: guild.value.name })),
-          { method: "DELETE" },
+          { method: "DELETE", body: { lurking: false } },
         ),
       );
     },

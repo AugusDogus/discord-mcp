@@ -18,8 +18,14 @@
  * script, which would identify before these patches load.
  */
 
+import { sendMessage } from "@utils/discord";
 import definePlugin from "@utils/types";
-import { AuthenticationStore, FluxDispatcher, GuildStore, PermissionStore, RestAPI, SelfPresenceStore, UserStore } from "@webpack/common";
+import type { Channel, CloudUpload as CloudUploadType, Role, User } from "@vencord/discord-types";
+import { CloudUploadPlatform } from "@vencord/discord-types/enums";
+import { findLazy } from "@webpack";
+import { AuthenticationStore, ChannelStore, FluxDispatcher, GuildRoleStore, GuildStore, PermissionsBits, PermissionStore, RestAPI, SelfPresenceStore, UserStore, UserUtils } from "@webpack/common";
+
+const CloudUpload: typeof CloudUploadType = findLazy(m => m.prototype?.trackUploadFinished);
 
 const BRIDGE = Symbol.for("discord-mcp.client");
 
@@ -52,13 +58,16 @@ type RequestArgs = {
     query: string | null;
     body: unknown;
     headers: Record<string, string> | null;
+    /** Analytics context the client sends as X-Context-Properties for some actions. */
+    context: Record<string, unknown> | null;
     files: { filename: string; base64: string }[];
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isRequestArgs = (args: unknown): args is RequestArgs => {
     if (!isRecord(args)) return false;
-    const { method, path, query, headers, files } = args;
+    const { method, path, query, headers, context, files } = args;
     return typeof method === "string" && Object.hasOwn(METHODS, method) &&
+        (context === null || context === undefined || isRecord(context)) &&
         typeof path === "string" && path.startsWith("/") &&
         (query === null || typeof query === "string") &&
         (headers === null || (isRecord(headers) && Object.values(headers).every(value => typeof value === "string"))) &&
@@ -79,6 +88,7 @@ type HttpRequest = Exclude<Parameters<typeof RestAPI.get>[0], string> & {
     headers?: Record<string, string>;
     attachments?: { name: string; file: Blob; filename: string; }[];
     fields?: { name: string; value: string; }[];
+    context?: Record<string, unknown>;
 };
 
 /**
@@ -95,6 +105,7 @@ const request = async (args: unknown) => {
         oldFormErrors: true,
         ...(args.query === null ? {} : { query: queryObject(args.query) }),
         ...(args.headers === null ? {} : { headers: args.headers }),
+        ...(isRecord(args.context) ? { context: args.context } : {}),
         ...(files.length > 0
             ? { attachments: files, fields: [{ name: "payload_json", value: JSON.stringify(args.body ?? {}) }] }
             : args.body === null ? {} : { body: args.body }),
@@ -106,6 +117,11 @@ const request = async (args: unknown) => {
                 ? { kind: "response", status: failure.status, body: failure.body ?? null }
                 : { kind: "unreachable" }
     );
+    return withPrompts(sent);
+};
+
+/** Waits for a client action, answering early (and holding the client open) if Discord opens a captcha or two-factor prompt for it. */
+const withPrompts = async (sent: Promise<unknown>) => {
     const prompted = new Promise<Verification>(resolve => { verificationOpened = resolve; });
     try {
         return await Promise.race([
@@ -120,6 +136,92 @@ const request = async (args: unknown) => {
     } finally {
         verificationOpened = null;
     }
+};
+/** A client action's response, shaped like a transport outcome for the server. */
+const settled = (sent: Promise<{ status?: number; body?: unknown; } | undefined>) =>
+    withPrompts(sent.then(
+        response => ({ kind: "response", status: response?.status ?? 200, body: response?.body ?? null }),
+        (failure: { status?: unknown; body?: unknown; } | null) =>
+            typeof failure?.status === "number" && failure.status > 0
+                ? { kind: "response", status: failure.status, body: failure.body ?? null }
+                : { kind: "unreachable" }
+    ));
+
+const stringArg = (args: unknown, name: string) => {
+    const value = isRecord(args) ? args[name] : undefined;
+    if (typeof value !== "string" || value === "") throw new Error(`The "${name}" argument is missing.`);
+    return value;
+};
+const userShape = (user: User | undefined) =>
+    user === undefined ? null : { id: user.id, username: user.username, global_name: user.globalName ?? null, discriminator: user.discriminator, avatar: user.avatar ?? null, bot: user.bot };
+/** A channel from the client's store, shaped like the API's channel objects. */
+const channelShape = (channel: Channel) => ({
+    id: channel.id,
+    type: channel.type,
+    ...(channel.guild_id ? { guild_id: channel.guild_id } : {}),
+    name: channel.name || null,
+    position: channel.position,
+    parent_id: channel.parent_id ?? null,
+    ...(channel.ownerId ? { owner_id: channel.ownerId } : {}),
+    last_message_id: channel.lastMessageId ?? null,
+    ...(channel.isPrivate() ? { recipients: channel.recipients.map(id => userShape(UserStore.getUser(id))).filter(user => user !== null) } : {}),
+    ...(channel.threadMetadata ? { thread_metadata: { archived: channel.threadMetadata.archived, locked: channel.threadMetadata.locked } } : {}),
+    default_auto_archive_duration: channel.defaultAutoArchiveDuration ?? null,
+});
+const roleShape = (role: Role) => ({
+    id: role.id,
+    name: role.name,
+    color: role.color,
+    position: role.position,
+    permissions: role.permissions.toString(),
+    managed: role.managed,
+    hoist: role.hoist,
+    mentionable: role.mentionable,
+    ...(role.tags ? { tags: role.tags } : {}),
+});
+
+type SendArgs = {
+    channelId: string;
+    content: string;
+    replyToMessageId: string | null;
+    allowedMentions: { parse: string[]; replied_user: boolean; } | null;
+    flags: number;
+    poll: unknown;
+    files: { filename: string; base64: string; }[];
+};
+const isSendArgs = (args: unknown): args is SendArgs => {
+    if (!isRecord(args)) return false;
+    const { channelId, content, replyToMessageId, allowedMentions, flags, files } = args;
+    return typeof channelId === "string" && typeof content === "string" &&
+        (replyToMessageId === null || typeof replyToMessageId === "string") &&
+        (allowedMentions === null || isRecord(allowedMentions)) && typeof flags === "number" &&
+        Array.isArray(files) && files.every(file => isRecord(file) && typeof file.filename === "string" && typeof file.base64 === "string");
+};
+/** The options the client's own send accepts; Vencord's type omits flags. */
+type SendOptions = NonNullable<Parameters<typeof sendMessage>[3]> & { flags?: number; };
+const isPoll = (value: unknown): value is NonNullable<SendOptions["poll"]> =>
+    isRecord(value) && isRecord(value.question) && typeof value.question.text === "string" &&
+    typeof value.duration === "number" && typeof value.allow_multiselect === "boolean" && typeof value.layout_type === "number" &&
+    Array.isArray(value.answers) && value.answers.every(answer => isRecord(answer) && isRecord(answer.poll_media) && typeof answer.poll_media.text === "string");
+
+/**
+ * Sends through the client's own message action, as its chat box does: it
+ * makes the nonce, queues the request and uploads files the client's way.
+ */
+const send = (args: unknown) => {
+    if (!isSendArgs(args)) throw new Error("The send arguments are invalid.");
+    const channel = ChannelStore.getChannel(args.channelId);
+    const uploads = args.files.map(file =>
+        new CloudUpload({ platform: CloudUploadPlatform.WEB, file: new File([blob(file.base64)], file.filename) }, args.channelId)
+    );
+    const options: SendOptions = {
+        ...(args.replyToMessageId === null ? {} : { messageReference: { guild_id: channel?.guild_id ?? undefined, channel_id: args.channelId, message_id: args.replyToMessageId } }),
+        ...(args.allowedMentions === null ? {} : { allowedMentions: args.allowedMentions }),
+        ...(args.flags === 0 ? {} : { flags: args.flags }),
+        ...(isPoll(args.poll) ? { poll: args.poll } : {}),
+        ...(uploads.length > 0 ? { attachmentsToUpload: uploads } : {}),
+    };
+    return settled(sendMessage(args.channelId, { content: args.content }, true, options));
 };
 
 const tools: Record<string, (args: unknown) => unknown> = {
@@ -136,6 +238,39 @@ const tools: Record<string, (args: unknown) => unknown> = {
             permissions: PermissionStore.getGuildPermissions(guild).toString(),
         })),
     request,
+    send,
+    /** The DMs and group DMs the client knows, most recent first. */
+    privateChannels: () => ChannelStore.getSortedPrivateChannels().map(channelShape),
+    /** A guild's channels the account can view, from the client's store. */
+    guildChannels: args => {
+        const guildId = stringArg(args, "guildId");
+        if (GuildStore.getGuild(guildId) === undefined) return null;
+        return Object.values(ChannelStore.getMutableGuildChannelsForGuild(guildId))
+            .filter(channel => PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel))
+            .map(channelShape);
+    },
+    /** One channel, DM or thread from the client's store, or null when it does not know it. */
+    channel: args => {
+        const channel = ChannelStore.getChannel(stringArg(args, "channelId"));
+        return channel === undefined || channel === null ? null : channelShape(channel);
+    },
+    /** The account's existing DM with a user, which the client reuses instead of opening another; null when there is none. */
+    dmWith: args => {
+        const channel = ChannelStore.getDMChannelFromUserId(stringArg(args, "userId"));
+        return channel === undefined ? null : channelShape(channel);
+    },
+    /** A guild from the client's store, or null. */
+    guild: args => {
+        const guild = GuildStore.getGuild(stringArg(args, "guildId"));
+        return guild === undefined ? null : { id: guild.id, name: guild.name, owner_id: guild.ownerId, features: [...guild.features] };
+    },
+    /** A guild's roles, highest first, from the client's store. */
+    guildRoles: args => {
+        const guildId = stringArg(args, "guildId");
+        return GuildStore.getGuild(guildId) === undefined ? null : GuildRoleStore.getSortedRoles(guildId).map(roleShape);
+    },
+    /** A user, as the client looks one up: from its store, else its own user request. */
+    user: async args => userShape(await UserUtils.getUser(stringArg(args, "userId"))),
     /** The logged-in user from the client's memory, shaped like `/users/@me`; no request. */
     currentUser: () => {
         const user = UserStore.getCurrentUser();

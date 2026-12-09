@@ -291,8 +291,7 @@ test("an agent uploads a file over HTTP and sends it with no text; the upload is
 
   const first = await call("discord_send_message", { channelId: "789", attachments: [{ uploadId: ticket.uploadId }] }, extras);
   expect(first.isError).toBeUndefined();
-  expect(h.multiparts[0]?.files).toEqual([{ field: "files[0]", filename: "clip.mp4", bytes: new Uint8Array([1, 2, 3, 4, 5]) }]);
-  expect(h.multiparts[0]?.payload).not.toHaveProperty("content");
+  expect(h.clientCalls[0]?.args).toMatchObject({ content: "", files: [{ filename: "clip.mp4", base64: Buffer.from([1, 2, 3, 4, 5]).toString("base64") }] });
 
   const reused = await call("discord_send_message", { channelId: "789", attachments: [{ uploadId: ticket.uploadId }] }, extras);
   expect(reused.isError).toBe(true);
@@ -322,7 +321,7 @@ test("inline base64 attachments send without an upload", async () => {
     extras,
   );
   expect(sent.isError).toBeUndefined();
-  expect(h.multiparts[0]?.files).toEqual([{ field: "files[0]", filename: "notes.txt", bytes: new Uint8Array(Buffer.from("hello")) }]);
+  expect(h.clientCalls[0]?.args).toMatchObject({ content: "notes", files: [{ filename: "notes.txt", base64: Buffer.from("hello").toString("base64") }] });
 });
 test("Web Presence setters default to a dry run over HTTP: confirm is optional and omitting it sends only reads", async () => {
   const response = await json(await rpc(["discord:write"], "tools/list"));
@@ -351,7 +350,7 @@ test("Web Presence setters default to a dry run over HTTP: confirm is optional a
   expect(h.calls.map((item) => item.method)).toEqual(["GET", "GET", "GET", "GET"]);
 });
 test("discord_list_guilds filters to administrable guilds over HTTP", async () => {
-  const h = serviceHarness([[{ id: "1", name: "Admin", permissions: "8" }, { id: "2", name: "Member", permissions: "0" }]]);
+  const h = serviceHarness([], false, { listGuilds: [{ id: "1", name: "Admin", permissions: "8" }, { id: "2", name: "Member", permissions: "0" }] });
   const listed = result.parse(
     await json(await rpc(["discord:read"], "tools/call", { name: "discord_list_guilds", arguments: { onlyAdministrable: true } }, { service: async () => Result.ok(h.service) })),
   ).result;

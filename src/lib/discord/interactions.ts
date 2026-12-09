@@ -34,11 +34,17 @@ const find = (items: Component[], id: string): Component | undefined => {
     if (nested) return nested;
   }
 };
+/** Channels and messages as the Discord client looks them up. */
+export type InteractionLookups = {
+  readonly channel: (operation: string, channelId: string) => Promise<Result<z.infer<typeof DiscordApiSchema.channel>, DiscordApiError>>;
+  readonly message: (operation: string, channelId: string, messageId: string) => Promise<Result<z.infer<typeof DiscordApiSchema.message>, DiscordApiError>>;
+};
 const create = (
   rest: DiscordRest,
   sessions: SessionProvider,
   account: InteractionAccount,
   rejected: () => Promise<Result<unknown, { readonly message: string }>>,
+  lookups: InteractionLookups,
 ) => {
   const send = async (body: Record<string, unknown>) => {
     const result = await sessions.withSession(account.accountId, account.token, account.online, async (session) => {
@@ -67,7 +73,7 @@ const create = (
     return result;
   };
   const slash = async (channelId: string, applicationId: string, commandName: string, args: string[]) => {
-    const channel = await rest.request("get interaction channel", `/channels/${channelId}`, DiscordApiSchema.channel);
+    const channel = await lookups.channel("invoke slash command", channelId);
     if (channel.isErr()) return channel;
     const index = z.object({ application_commands: z.array(DiscordSlashCommand.schema) });
     const scope = channel.value.guild_id ? `/guilds/${channel.value.guild_id}` : `/channels/${channelId}`;
@@ -112,11 +118,7 @@ const create = (
     customId: string,
     values?: string[],
   ): Promise<Result<unknown, DiscordApiError>> => {
-    const message = await rest.request(
-      "read interaction message",
-      `/channels/${channelId}/messages/${messageId}`,
-      DiscordApiSchema.message,
-    );
+    const message = await lookups.message("read interaction message", channelId, messageId);
     if (message.isErr()) return message;
     const parsed = z.array(component).safeParse(message.value.components);
     const target = parsed.success ? find(parsed.data, customId) : undefined;
@@ -148,7 +150,7 @@ const create = (
     // REST message responses commonly omit guild_id, unlike gateway events.
     let guildId = message.value.guild_id;
     if (guildId === undefined) {
-      const channel = await rest.request("get component channel", `/channels/${channelId}`, DiscordApiSchema.channel);
+      const channel = await lookups.channel("use message component", channelId);
       if (channel.isErr()) return channel;
       guildId = channel.value.guild_id;
     }

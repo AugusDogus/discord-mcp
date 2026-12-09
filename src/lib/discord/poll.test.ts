@@ -28,7 +28,7 @@ const withResults = (finalized: boolean) => ({
 });
 const voter = (id: string) => ({ id, username: `user${id}`, global_name: null });
 
-test("creating a poll sends Discord's poll object with mentions off and returns the poll message", async () => {
+test("creating a poll sends Discord's poll object through the client's own send and returns the poll message", async () => {
   const h = serviceHarness([pollMessage]);
   const created = await h.service.createPoll("789", {
     question: "Activities Interest",
@@ -36,11 +36,15 @@ test("creating a poll sends Discord's poll object with mentions off and returns 
     durationHours: 72,
     allowMultiselect: true,
   });
-  expect(h.calls[0]).toEqual({
-    path: "/channels/789/messages",
-    method: "POST",
-    body: {
-      allowed_mentions: { parse: [], replied_user: false },
+  expect(h.clientCalls[0]).toEqual({
+    tool: "send",
+    args: {
+      channelId: "789",
+      content: "",
+      replyToMessageId: null,
+      allowedMentions: null,
+      flags: 0,
+      files: [],
       poll: {
         question: { text: "Activities Interest" },
         answers: [
@@ -73,7 +77,7 @@ test("creating a poll sends Discord's poll object with mentions off and returns 
 test("a poll sends its optional message text and goes online first when the account opted in", async () => {
   const h = serviceHarness([pollMessage], true);
   await h.service.createPoll("789", { question: "Q", answers: [{ text: "A" }], durationHours: 24, allowMultiselect: false, content: "Vote below" });
-  expect(h.calls[0]?.body).toMatchObject({ content: "Vote below" });
+  expect(h.clientCalls[0]?.args).toMatchObject({ content: "Vote below" });
   expect(h.statuses).toEqual(["online"]);
 });
 
@@ -85,7 +89,7 @@ test("a message Discord saved without a poll is reported as an error naming the 
 });
 
 test("results give per-answer counts, with zero for answers nobody picked", async () => {
-  const h = serviceHarness([withResults(false)]);
+  const h = serviceHarness([[withResults(false)]]);
   const results = (await h.service.getPollResults("789", "456", false)).unwrap();
   expect(results).toMatchObject({
     messageId: "456",
@@ -102,28 +106,28 @@ test("results give per-answer counts, with zero for answers nobody picked", asyn
 
 test("results with voters page through each answer's voters", async () => {
   const hundred = Array.from({ length: 100 }, (_, i) => voter(String(1000 + i)));
-  const h = serviceHarness([withResults(true), { users: hundred }, { users: [voter("2000")] }, { users: [voter("3000")] }, { users: [] }]);
+  const h = serviceHarness([[withResults(true)], { users: hundred }, { users: [voter("2000")] }, { users: [voter("3000")] }, { users: [] }]);
   const results = (await h.service.getPollResults("789", "456", true)).unwrap();
   expect(h.calls.map((call) => call.path)).toEqual([
-    "/channels/789/messages/456",
-    "/channels/789/polls/456/answers/1?limit=100",
-    "/channels/789/polls/456/answers/1?limit=100&after=1099",
-    "/channels/789/polls/456/answers/2?limit=100",
-    "/channels/789/polls/456/answers/3?limit=100",
+    "/channels/789/messages?limit=1&around=456",
+    "/channels/789/polls/456/answers/1?limit=100&type=2",
+    "/channels/789/polls/456/answers/1?limit=100&after=1099&type=2",
+    "/channels/789/polls/456/answers/2?limit=100&type=2",
+    "/channels/789/polls/456/answers/3?limit=100&type=2",
   ]);
   expect(results.answers.map((answer) => answer.voters?.length)).toEqual([101, 1, 0]);
   expect(results.answers[1]?.voters?.[0]).toEqual({ id: "3000", username: "user3000", globalName: null });
 });
 
 test("results for a message without a poll are an error", async () => {
-  const h = serviceHarness([message]);
+  const h = serviceHarness([[message]]);
   const results = await h.service.getPollResults("789", "456", false);
   expect(results.isErr() && results.error.message).toContain("no poll");
 });
 
 test("ending a poll needs confirm, only works on your own poll, and returns the ended poll", async () => {
   const other = { ...pollMessage, author: { id: "999", username: "other" } };
-  const h = serviceHarness([other, message, pollMessage, withResults(true)]);
+  const h = serviceHarness([[other], [message], [pollMessage], withResults(true)]);
   expect((await h.service.endPoll("789", "456", false)).isErr()).toBe(true);
   expect(h.calls).toEqual([]);
   expect((await h.service.endPoll("789", "456", true)).isErr()).toBe(true);

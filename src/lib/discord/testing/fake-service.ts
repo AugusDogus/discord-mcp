@@ -1,4 +1,5 @@
 import { Result } from "better-result";
+import { z } from "zod";
 import { DiscordService, type DiscordClient } from "../service";
 import { DiscordRest } from "../rest";
 import { DiscordPresence } from "../presence";
@@ -29,8 +30,28 @@ const multipart = async (form: FormData, headers: Headers): Promise<MultipartCal
   }
   return { contentType: headers.get("content-type"), payload: payload instanceof Blob ? JSON.parse(await payload.text()) : null, files };
 };
-export const serviceHarness = (responses: unknown[] = [], online = false, client?: DiscordClient) => {
+/** What the fake Discord client answers from its memory, by bridge tool; a function receives the call's arguments. */
+export type ClientAnswers = Partial<Record<string, unknown | ((args: unknown) => unknown)>>;
+const defaultAnswers: ClientAnswers = {
+  listGuilds: [],
+  privateChannels: [],
+  guildChannels: [],
+  channel: (args: unknown) => ({ id: z.object({ channelId: z.string() }).parse(args).channelId, type: 0 }),
+  guild: null,
+  user: null,
+  dmWith: null,
+  session: { sessionId: "test-session" },
+};
+
+/**
+ * A DiscordService over a fake REST transport and a fake Discord client.
+ * REST requests and the client's native sends (recorded as `client:<tool>`
+ * calls) take their answers, in order, from `responses`.
+ */
+export const serviceHarness = (responses: unknown[] = [], online = false, answers: ClientAnswers = {}) => {
   const calls: { path: string; method: string; body: unknown }[] = [];
+  /** Arguments the fake client received, by tool, in order. */
+  const clientCalls: { tool: string; args: unknown }[] = [];
   /** Request headers, in the same order as `calls`. */
   const headers: Headers[] = [];
   const multiparts: MultipartCall[] = [];
@@ -62,6 +83,24 @@ export const serviceHarness = (responses: unknown[] = [], online = false, client
           : Response.json(response ?? {});
     },
   });
+  const merged: ClientAnswers = { ...defaultAnswers, ...answers };
+  const client: DiscordClient = {
+    call: async (tool, args) => {
+      clientCalls.push({ tool, args });
+      if (tool === "send") {
+        calls.push({ path: "client:send", method: "POST", body: args });
+        const response = responses.shift();
+        return Result.ok(
+          response instanceof Response
+            ? { kind: "response", status: response.status, body: response.status === 204 ? null : await response.json().catch(() => null) }
+            : { kind: "response", status: 200, body: response ?? {} },
+        );
+      }
+      if (!(tool in merged)) return Result.err({ message: `The fake client has no answer for "${tool}".` });
+      const answer = merged[tool];
+      return Result.ok(typeof answer === "function" ? answer(args) : answer);
+    },
+  };
   const service = DiscordService.create({
     rest,
     sessions,
@@ -70,7 +109,7 @@ export const serviceHarness = (responses: unknown[] = [], online = false, client
       record: { id: "test-account", userId: "123", user, status: "active", presenceOnWrite: online, lastVerifiedAt: null },
     },
     rejected: async () => Result.ok(null),
-    ...(client === undefined ? {} : { client }),
+    client,
   });
-  return { service, rest, sessions, calls, headers, multiparts, statuses };
+  return { service, rest, sessions, calls, clientCalls, headers, multiparts, statuses };
 };

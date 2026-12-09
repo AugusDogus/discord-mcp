@@ -30,6 +30,8 @@ export type RestOptions = {
   readonly files?: readonly DiscordAttachment[];
   /** Extra request headers, such as the two-factor `x-discord-mfa-authorization` token. */
   readonly headers?: Readonly<Record<string, string>>;
+  /** Analytics context Discord's client sends (as X-Context-Properties) with some actions; only the client transport sends it. */
+  readonly context?: Readonly<Record<string, unknown>>;
 };
 
 /**
@@ -45,6 +47,13 @@ export type RestOutcome =
   | { readonly kind: "verification"; readonly verification: Verification }
   /** Discord's client could not run the request; its message says why. */
   | { readonly kind: "client"; readonly message: string };
+const outcomeSchema: z.ZodType<RestOutcome> = z.union([
+  z.object({ kind: z.literal("response"), status: z.number().int(), body: z.unknown() }),
+  z.object({ kind: z.literal("unreadable"), status: z.number().int() }),
+  z.object({ kind: z.literal("unreachable") }),
+  z.object({ kind: z.literal("verification"), verification: z.enum(["captcha", "mfa"]) }),
+  z.object({ kind: z.literal("client"), message: z.string() }),
+]);
 /** Sends one request. `path` is validated and relative to Discord's API base. */
 export type RestTransport = (path: string, options: RestOptions) => Promise<RestOutcome>;
 
@@ -108,18 +117,15 @@ const fetchTransport =
 /** Reads each request's outcome the same way whichever transport carried it. */
 const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">) => {
   let rejected = false;
-  const request = async <T>(
+  /** Reads a request's or client action's outcome; `send` runs only while the login is not rejected. */
+  const run = async <T>(
     operation: string,
-    path: string,
     schema: z.ZodType<T>,
-    options: RestOptions = {},
+    send: () => Promise<RestOutcome>,
   ): Promise<Result<T, DiscordApiError>> => {
     if (rejected)
       return Result.err(error(operation, 401, "Discord rejected this login. Log in again from the dashboard."));
-    if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
-      return Result.err(error(operation, null, "The Discord request path is invalid. Nothing was sent."));
-    }
-    const outcome = await transport(path, options);
+    const outcome = await send();
     switch (outcome.kind) {
       case "unreachable":
         return Result.err(
@@ -188,10 +194,14 @@ const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">)
           ),
         );
   };
-  return { request } as const;
+  const request = <T>(operation: string, path: string, schema: z.ZodType<T>, options: RestOptions = {}): Promise<Result<T, DiscordApiError>> =>
+    !path.startsWith("/") || path.includes("?") || path.includes("#")
+      ? Promise.resolve(Result.err(error(operation, null, "The Discord request path is invalid. Nothing was sent.")))
+      : run(operation, schema, () => transport(path, options));
+  return { request, run } as const;
 };
 
 const create = (token: string, deps: DiscordRestDeps) => over(fetchTransport(token, deps), deps);
 
 export type DiscordRest = ReturnType<typeof create>;
-export const DiscordRest = { create, over, error } as const;
+export const DiscordRest = { create, over, error, outcomeSchema } as const;
