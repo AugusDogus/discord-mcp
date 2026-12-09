@@ -13,7 +13,7 @@ RUN bun run build:login-extension /app/login-extension \
  && bun build docker/prepare.ts --target=node --format=esm --outfile .next/standalone/prepare.mjs
 
 # Vencord's Chromium extension with the discord-mcp bridge plugin, from a
-# pinned Vencord commit (vencord/build.ts). Used only with DISCORD_MCP_CLIENT=vencord.
+# pinned Vencord commit (vencord/build.ts). Every tool runs in this client.
 FROM node:22-bookworm-slim AS vencord
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update \
@@ -23,8 +23,7 @@ WORKDIR /src
 COPY vencord ./vencord
 RUN bun vencord/build.ts /vencord-extension --typecheck
 
-# Selkies supplies Wayland, the streamed desktop, nginx and s6. Keep Bun:
-# Discord's interaction gateway refuses Node (src/lib/discord/bun-websocket.ts).
+# Selkies supplies Wayland, the streamed login desktop, nginx and s6; the app runs on Bun.
 # Pinned: ls155 (2026-12-04) removed nginx and the desktop services this image
 # relies on. Test a newer release before moving the pin.
 FROM ghcr.io/linuxserver/baseimage-selkies:debiantrixie-7f8aa92e-ls154@sha256:fd79232cd3b1ce0810ab84494fc0cc79e297981fd42101d74aab673f969574cb
