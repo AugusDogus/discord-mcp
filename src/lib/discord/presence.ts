@@ -88,4 +88,6 @@ const create = (deps: PresenceDeps) => {
   return { withSession, stop, sweep, activeCount: () => entries.size } as const;
 };
 export type DiscordPresence = ReturnType<typeof create>;
+/** What tools need from a presence manager: a gateway session for an action, and stopping an account's. */
+export type SessionProvider = Pick<DiscordPresence, "withSession" | "stop">;
 export const DiscordPresence = { create } as const;

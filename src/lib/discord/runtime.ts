@@ -1,5 +1,6 @@
 import { Result } from "better-result";
 import { ClientBrowserRuntime } from "@/lib/client-browser/runtime";
+import { ClientTransport, type ClientCaller } from "@/lib/client-browser/client-transport";
 import { getDb } from "@/lib/db/client";
 import { DiscordAccountLease } from "./account-lease";
 import { DiscordAccountEndpoint } from "./account-endpoint";
@@ -48,15 +49,17 @@ const secrets = () => {
   global[secretsKey] ??= SecretPickups.create({ now: Date.now, ...SecretPickups.defaults });
   return global[secretsKey];
 };
+/** Discord rejected the account's login: end its sessions and client, and mark it signed out. */
+const rejectedFor = (account: DiscordAccountKey) => async () => {
+  sessions().stop(account.accountId);
+  ClientBrowserRuntime.stop(account.accountId);
+  return DiscordAccountStore.markRejected(getDb(), account);
+};
 const rest = (account: DiscordAccountKey, token: string) =>
-  DiscordRest.create(token, {
-    fetch: (url, init) => fetch(url, init),
-    rejected: async () => {
-      sessions().stop(account.accountId);
-      ClientBrowserRuntime.stop(account.accountId);
-      return DiscordAccountStore.markRejected(getDb(), account);
-    },
-  });
+  DiscordRest.create(token, { fetch: (url, init) => fetch(url, init), rejected: rejectedFor(account) });
+/** Requests through the account's Discord client (DISCORD_MCP_CLIENT=vencord). */
+const clientRest = (account: DiscordAccountKey, client: ClientCaller) =>
+  DiscordRest.over(ClientTransport.create(client), { rejected: rejectedFor(account) });
 const checkHealth = (account: DiscordAccountKey) =>
   DiscordAccountHealth.check(
     {
@@ -115,11 +118,15 @@ const accountAction = (request: Request, action: "logout" | "presence") =>
       presence: (account, enabled) =>
         DiscordAccountLease.run(account.userId, async () => {
           const saved = await DiscordAccountStore.setPresenceOnWrite(getDb(), account, enabled);
-          if (saved.isOk()) sessions().stop(account.accountId);
+          if (saved.isOk()) {
+            sessions().stop(account.accountId);
+            // Turning "show me online" off ends a client's online window at once.
+            if (ClientBrowserRuntime.enabled()) ClientBrowserRuntime.presence().stop(account.accountId);
+          }
           return saved;
         }),
     },
     request,
     action,
   );
-export const DiscordRuntime = { sessions, uploads, secrets, rest, health, accounts, accountAction } as const;
+export const DiscordRuntime = { sessions, uploads, secrets, rest, clientRest, health, accounts, accountAction } as const;

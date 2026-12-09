@@ -47,12 +47,12 @@ const harness = (options: { readyAfter?: number; userId?: string; invisible?: bo
               return Result.ok({ identifier: "boot-1" });
             case "Runtime.evaluate": {
               const expression = String(params.expression);
-              if (expression.includes('call("ready")')) {
+              if (expression.includes('call("ready",')) {
                 readyPolls++;
                 const ready = answer({ userId: options.userId ?? "123", invisible: options.invisible ?? true });
                 return Result.ok({ result: { value: readyPolls > (options.readyAfter ?? 0) ? ready : null } });
               }
-              const tool = Object.entries(options.tools ?? {}).find(([name]) => expression.includes(`call("${name}")`));
+              const tool = Object.entries(options.tools ?? {}).find(([name]) => expression.includes(`call("${name}",`));
               return tool ? Result.ok({ result: { value: tool[1] } }) : Result.err(new CdpError({ method, message: "unexpected" }));
             }
             default:
@@ -150,7 +150,7 @@ test("a client that connected without staying invisible is closed before any too
   const result = await h.session.call(account, "listGuilds");
   expect(result.isErr() && result.error.reason).toBe("presence");
   expect(h.counts().closed).toBe(1);
-  expect(h.calls.some((call) => String(call.params.expression).includes('call("listGuilds")'))).toBe(false);
+  expect(h.calls.some((call) => String(call.params.expression).includes('call("listGuilds",'))).toBe(false);
 });
 test("forget closes the client and deletes the account's profile", async () => {
   const h = harness({ tools: { listGuilds: answer([]) } });
@@ -177,7 +177,7 @@ test("a client logged in as another account is closed before any tool runs", asy
   const result = await h.session.call(account, "listGuilds");
   expect(result.isErr() && result.error.reason).toBe("account");
   expect(h.counts().closed).toBe(1);
-  expect(h.calls.some((call) => String(call.params.expression).includes('call("listGuilds")'))).toBe(false);
+  expect(h.calls.some((call) => String(call.params.expression).includes('call("listGuilds",'))).toBe(false);
 });
 test("a client that never becomes ready times out, closes, and never echoes the token", async () => {
   const h = harness({ readyAfter: 1_000 });
@@ -191,5 +191,25 @@ test("bridge errors are returned as values and keep the client open", async () =
   const result = await h.session.call(account, "broken");
   expect(result.isErr() && result.error.message).toBe("The discord-mcp client tool failed.");
   expect(h.session.open(account.key)).toBe(true);
+  await h.session.close(account.key);
+});
+test("arguments reach the bridge as JSON, and an answer that asks to stay open holds the client past its idle time", async () => {
+  const h = harness({ tools: { request: JSON.stringify({ ok: true, value: { kind: "verification", verification: "captcha" }, holdMs: 120 }) } });
+  const args = { method: "POST", path: "/invites/abc", body: { note: "it's \"quoted\"" } };
+  expect((await h.session.call(account, "request", args)).unwrap()).toEqual({ kind: "verification", verification: "captcha" });
+  const sent = h.calls.filter((call) => call.method === "Runtime.evaluate").at(-1);
+  expect(String(sent?.params.expression)).toContain(`call("request", ${JSON.stringify(args)})`);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(h.session.open(account.key)).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(h.session.open(account.key)).toBe(false);
+});
+test("callIfOpen reaches an open client but never starts one", async () => {
+  const h = harness({ tools: { presence: answer({ online: false }), listGuilds: answer([]) } });
+  expect((await h.session.callIfOpen(account.key, "presence", { online: false })).unwrap()).toBeNull();
+  expect(h.counts().launched).toBe(0);
+  await h.session.call(account, "listGuilds");
+  expect((await h.session.callIfOpen(account.key, "presence", { online: false })).unwrap()).toEqual({ online: false });
+  expect(h.counts().launched).toBe(1);
   await h.session.close(account.key);
 });

@@ -1,3 +1,4 @@
+import { ClientPresence } from "./client-presence";
 import { ClientSession } from "./client-session";
 import { ClientLauncher } from "./launcher";
 
@@ -7,7 +8,8 @@ import { ClientLauncher } from "./launcher";
  * browser starts. Proof of concept: only discord_list_guilds uses it so far.
  */
 const key = Symbol.for("discord-mcp.client-session");
-type ClientGlobal = typeof globalThis & { [key]?: ClientSession };
+const presenceKey = Symbol.for("discord-mcp.client-presence");
+type ClientGlobal = typeof globalThis & { [key]?: ClientSession; [presenceKey]?: ClientPresence };
 
 const enabled = (env: Readonly<Record<string, string | undefined>> = process.env) => env.DISCORD_MCP_CLIENT?.trim() === "vencord";
 
@@ -29,7 +31,22 @@ const session = (): ClientSession => {
 
 /** A per-account client for DiscordService, or undefined when the client browser is off. */
 const forAccount = (accountId: string, token: string, userId: string) =>
-  enabled() ? { call: (tool: string) => session().call({ key: accountId, token, userId }, tool) } : undefined;
+  enabled() ? { call: (tool: string, args?: unknown) => session().call({ key: accountId, token, userId }, tool, args) } : undefined;
+
+/** Interactions and "show me online" through each account's client; online lasts three minutes after a write. */
+const presence = (): ClientPresence => {
+  const global: ClientGlobal = globalThis;
+  global[presenceKey] ??= ClientPresence.create({
+    onlineMs: 180_000,
+    callIfOpen: (accountId, tool, args) => session().callIfOpen(accountId, tool, args),
+    setTimer: (run, ms) => {
+      const timer = setTimeout(run, ms);
+      timer.unref?.();
+      return { cancel: () => clearTimeout(timer) };
+    },
+  });
+  return global[presenceKey];
+};
 
 /** Closes the account's client browser and deletes its profile, for logout and rejected logins. */
 const stop = (accountId: string) => {
@@ -41,4 +58,4 @@ const stop = (accountId: string) => {
 /** Where the login browser should leave its profile for this account's client, or null when the client browser is off. */
 const handoffDir = (accountId: string) => (enabled() ? ClientLauncher.handoffDir(ClientLauncher.profileRoot(process.env), accountId) : null);
 
-export const ClientBrowserRuntime = { enabled, forAccount, stop, handoffDir } as const;
+export const ClientBrowserRuntime = { enabled, forAccount, presence, stop, handoffDir } as const;

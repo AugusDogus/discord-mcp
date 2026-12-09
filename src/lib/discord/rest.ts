@@ -6,11 +6,15 @@ import { DiscordWebClient } from "./web-client";
 /** Discord asked for two-factor verification before this action; nothing was changed. */
 export type MfaChallenge = { readonly ticket: string; readonly methods: readonly string[] };
 
+/** A captcha or two-factor prompt Discord's own client opened for a request; the user answers it there. */
+export type Verification = "captcha" | "mfa";
+
 export class DiscordApiError extends TaggedError("DiscordApiError")<{
   operation: string;
   status: number | null;
   message: string;
   mfa?: MfaChallenge;
+  verification?: Verification;
 }> {}
 
 export type DiscordFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -28,15 +32,29 @@ export type RestOptions = {
   readonly headers?: Readonly<Record<string, string>>;
 };
 
+/**
+ * How a request ended, as a transport reports it: a response (its JSON body,
+ * null when empty), a 2xx response whose body was unreadable, no response, or
+ * (from Discord's own client) a captcha or two-factor prompt it opened, or the
+ * client failing to run it.
+ */
+export type RestOutcome =
+  | { readonly kind: "response"; readonly status: number; readonly body: unknown }
+  | { readonly kind: "unreadable"; readonly status: number }
+  | { readonly kind: "unreachable" }
+  | { readonly kind: "verification"; readonly verification: Verification }
+  /** Discord's client could not run the request; its message says why. */
+  | { readonly kind: "client"; readonly message: string };
+/** Sends one request. `path` is validated and relative to Discord's API base. */
+export type RestTransport = (path: string, options: RestOptions) => Promise<RestOutcome>;
+
 /** Discord's two-factor challenge body (HTTP 401, code 60003). Only these fields are read. */
 const mfaChallenge = z.object({
   code: z.literal(60003),
   mfa: z.object({ ticket: z.string().min(1), methods: z.array(z.object({ type: z.string() })) }),
 });
-const readMfaChallenge = async (response: Response): Promise<MfaChallenge | null> => {
-  const body = await Result.tryPromise({ try: async (): Promise<unknown> => response.json(), catch: () => null });
-  if (body.isErr()) return null;
-  const parsed = mfaChallenge.safeParse(body.value);
+const readMfaChallenge = (body: unknown): MfaChallenge | null => {
+  const parsed = mfaChallenge.safeParse(body);
   return parsed.success
     ? { ticket: parsed.data.mfa.ticket, methods: parsed.data.mfa.methods.map((method) => method.type) }
     : null;
@@ -57,7 +75,38 @@ const encode = (options: RestOptions): { body?: BodyInit; json: boolean } => {
 const error = (operation: string, status: number | null, message: string) =>
   new DiscordApiError({ operation, status, message });
 
-const create = (token: string, deps: DiscordRestDeps) => {
+const verificationMessage = (operation: string, verification: Verification) =>
+  `Discord asked for ${verification === "captcha" ? "a captcha" : "two-factor verification"} before it would ${operation}, and your Discord client is showing it now. Open the discord-mcp dashboard and complete it there; the client then finishes the action by itself. Check the result in Discord before retrying, or it may happen twice.`;
+
+/** The REST transport for a stored token: Bun's fetch with web-client headers. */
+const fetchTransport =
+  (token: string, deps: Pick<DiscordRestDeps, "fetch">): RestTransport =>
+  async (path, options) => {
+    const { body, json: isJson } = encode(options);
+    const response = await Result.tryPromise(() =>
+      deps.fetch(`${DiscordWebClient.apiBase}${path}${options.query?.size ? `?${options.query}` : ""}`, {
+        method: options.method ?? "GET",
+        headers: {
+          ...DiscordWebClient.authorizedHeaders(token),
+          ...(isJson ? { "content-type": "application/json" } : {}),
+          ...options.headers,
+        },
+        ...(body === undefined ? {} : { body }),
+        // Uploads of tens of MiB need longer than a JSON request.
+        signal: AbortSignal.timeout(options.files?.length ? 180_000 : 20_000),
+        redirect: "error",
+      }),
+    );
+    if (response.isErr()) return { kind: "unreachable" };
+    const { status, ok } = response.value;
+    if (status === 204) return { kind: "response", status, body: null };
+    const json = await Result.tryPromise(async (): Promise<unknown> => response.value.json());
+    if (json.isOk()) return { kind: "response", status, body: json.value };
+    return ok ? { kind: "unreadable", status } : { kind: "response", status, body: null };
+  };
+
+/** Reads each request's outcome the same way whichever transport carried it. */
+const over = (transport: RestTransport, deps: Pick<DiscordRestDeps, "rejected">) => {
   let rejected = false;
   const request = async <T>(
     operation: string,
@@ -70,33 +119,37 @@ const create = (token: string, deps: DiscordRestDeps) => {
     if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
       return Result.err(error(operation, null, "The Discord request path is invalid. Nothing was sent."));
     }
-    const { body, json: isJson } = encode(options);
-    const response = await Result.tryPromise({
-      try: () =>
-        deps.fetch(`${DiscordWebClient.apiBase}${path}${options.query?.size ? `?${options.query}` : ""}`, {
-          method: options.method ?? "GET",
-          headers: {
-            ...DiscordWebClient.authorizedHeaders(token),
-            ...(isJson ? { "content-type": "application/json" } : {}),
-            ...options.headers,
-          },
-          ...(body === undefined ? {} : { body }),
-          // Uploads of tens of MiB need longer than a JSON request.
-          signal: AbortSignal.timeout(options.files?.length ? 180_000 : 20_000),
-          redirect: "error",
-        }),
-      catch: () =>
-        error(
-          operation,
-          null,
-          `Could not ${operation}: Discord did not respond. A write may have reached Discord; check the target before retrying.`,
-        ),
-    });
-    if (response.isErr()) return response;
-    const { status } = response.value;
+    const outcome = await transport(path, options);
+    switch (outcome.kind) {
+      case "unreachable":
+        return Result.err(
+          error(
+            operation,
+            null,
+            `Could not ${operation}: Discord did not respond. A write may have reached Discord; check the target before retrying.`,
+          ),
+        );
+      case "verification":
+        return Result.err(
+          new DiscordApiError({ operation, status: null, message: verificationMessage(operation, outcome.verification), verification: outcome.verification }),
+        );
+      case "client":
+        return Result.err(error(operation, null, `Could not ${operation}: ${outcome.message}`));
+      case "unreadable":
+        return Result.err(
+          error(
+            operation,
+            outcome.status,
+            `Discord accepted the request to ${operation}, but its response was unreadable. Check Discord before retrying a write.`,
+          ),
+        );
+      case "response":
+        break;
+    }
+    const { status, body } = outcome;
     if (status === 401) {
       // A two-factor challenge is also a 401, but the login is still valid.
-      const mfa = await readMfaChallenge(response.value.clone());
+      const mfa = readMfaChallenge(body);
       if (mfa !== null) return Result.err(new DiscordApiError({ operation, status, message: mfaMessage(operation, mfa), mfa }));
       rejected = true;
       const marked = await deps.rejected();
@@ -110,7 +163,7 @@ const create = (token: string, deps: DiscordRestDeps) => {
         ),
       );
     }
-    if (!response.value.ok) {
+    if (status < 200 || status > 299) {
       const hint =
         status === 413
           ? `Discord refused the request as too large, so nothing was sent. ${DiscordAttachment.DISCORD_LIMITS}`
@@ -124,20 +177,7 @@ const create = (token: string, deps: DiscordRestDeps) => {
       // Never echo Discord's body, headers or a transport exception: they can contain credentials.
       return Result.err(error(operation, status, `Could not ${operation}: Discord returned HTTP ${status}. ${hint}`));
     }
-    const json =
-      status === 204
-        ? Result.ok(null)
-        : await Result.tryPromise({
-            try: async (): Promise<unknown> => response.value.json(),
-            catch: () =>
-              error(
-                operation,
-                status,
-                `Discord accepted the request to ${operation}, but its response was unreadable. Check Discord before retrying a write.`,
-              ),
-          });
-    if (json.isErr()) return json;
-    const parsed = schema.safeParse(json.value);
+    const parsed = schema.safeParse(body);
     return parsed.success
       ? Result.ok(parsed.data)
       : Result.err(
@@ -151,5 +191,7 @@ const create = (token: string, deps: DiscordRestDeps) => {
   return { request } as const;
 };
 
+const create = (token: string, deps: DiscordRestDeps) => over(fetchTransport(token, deps), deps);
+
 export type DiscordRest = ReturnType<typeof create>;
-export const DiscordRest = { create, error } as const;
+export const DiscordRest = { create, over, error } as const;
