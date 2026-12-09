@@ -6,6 +6,7 @@ type Options = { url: string; query?: unknown; body?: unknown; interceptResponse
 const KEY = Symbol.for("discord-mcp.portal");
 
 /** A fake portal page: an rspack chunk array whose runtime exposes an HTTP module, as the real bundle's does. */
+const token = { loggedIn: true };
 const fakePortal = (behaviour: (method: string, options: Options) => Promise<unknown>) => {
   const sent: { method: string; options: Options }[] = [];
   const method = (name: string) => (options: Options) => {
@@ -19,8 +20,12 @@ const fakePortal = (behaviour: (method: string, options: Options) => Promise<unk
       // The real module's source mentions both of these.
       return ["oldFormErrors", "interceptResponse"];
     },
+    "247775": function tokenModule() {
+      return ["encryptAndStoreTokens"];
+    },
   };
-  const load = Object.assign((id: string) => (id === "620632" ? { Bo: http } : {}), { m: modules });
+  const auth = { getToken: () => (token.loggedIn ? "test-token-not-real" : null), encryptAndStoreTokens: () => undefined };
+  const load = Object.assign((id: string) => (id === "620632" ? { Bo: http } : id === "247775" ? auth : {}), { m: modules });
   const chunks: unknown[] = [];
   chunks.push = (...entries: unknown[]) => {
     for (const entry of entries) {
@@ -30,16 +35,15 @@ const fakePortal = (behaviour: (method: string, options: Options) => Promise<unk
     return chunks.length;
   };
   Reflect.set(globalThis, "rspackChunkdiscord_developers", chunks);
-  Reflect.set(globalThis, "localStorage", { getItem: () => '"test-token-not-real"' });
   return { sent };
 };
 const run = async (expression: string): Promise<unknown> => (0, eval)(expression);
 const parsed = async (tool: string, args: unknown) => JSON.parse(z.string().parse(await run(PortalBridge.callExpression(tool, args))));
 
 afterEach(() => {
+  token.loggedIn = true;
   Reflect.deleteProperty(globalThis, KEY);
   Reflect.deleteProperty(globalThis, "rspackChunkdiscord_developers");
-  Reflect.deleteProperty(globalThis, "localStorage");
 });
 
 test("installs from the portal's own chunk runtime and sends requests through its HTTP module", async () => {
@@ -79,6 +83,14 @@ test("errors become answers, and a page without the portal's runtime is not read
   expect((await parsed("request", { method: "GET", path: "applications" })).ok).toBe(false);
   Reflect.deleteProperty(globalThis, KEY);
   Reflect.deleteProperty(globalThis, "rspackChunkdiscord_developers");
-  expect(await run(PortalBridge.install)).toEqual({ ready: false, loggedIn: true });
+  expect(await run(PortalBridge.install)).toEqual({ ready: false, loggedIn: false });
   expect(await run(PortalBridge.callExpression("prompts", null))).toBeNull();
+});
+
+test("logged in means the portal's own token store has a token, which is never returned", async () => {
+  fakePortal(async () => ({ status: 200, body: {} }));
+  token.loggedIn = false;
+  expect(await run(PortalBridge.install)).toEqual({ ready: true, loggedIn: false });
+  token.loggedIn = true;
+  expect(await run(PortalBridge.install)).toEqual({ ready: true, loggedIn: true });
 });

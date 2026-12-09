@@ -8,7 +8,7 @@
  * challenge. A per-request `interceptResponse` (which the HTTP module consults
  * before its global one, and which declines to handle anything) reports such a
  * prompt so the request can answer early. It never reads or returns the token
- * beyond checking that one is set.
+ * beyond asking the portal's own token store whether one is set.
  *
  * Plain JavaScript in a string: it runs in a foreign page and must reference
  * nothing of ours. Installing it again is a no-op.
@@ -17,26 +17,30 @@ const PORTAL_KEY = 'Symbol.for("discord-mcp.portal")';
 
 const install = `(() => {
   const KEY = ${PORTAL_KEY};
-  const loggedIn = () => { try { return Boolean(localStorage.getItem("token")); } catch { return false; } };
-  if (globalThis[KEY] !== undefined) return { ready: true, loggedIn: loggedIn() };
+  if (globalThis[KEY] !== undefined) return { ready: true, loggedIn: globalThis[KEY].loggedIn() };
   const chunks = globalThis.rspackChunkdiscord_developers;
-  if (!Array.isArray(chunks)) return { ready: false, loggedIn: loggedIn() };
+  if (!Array.isArray(chunks)) return { ready: false, loggedIn: false };
   let load = null;
   chunks.push([["discord-mcp-portal-bridge"], {}, (runtime) => { load = runtime; }]);
-  if (load === null || typeof load.m !== "object" || load.m === null) return { ready: false, loggedIn: loggedIn() };
-  const METHODS = { GET: "get", POST: "post", PATCH: "patch", PUT: "put", DELETE: "del" };
-  let http = null;
-  for (const id of Object.keys(load.m)) {
-    const source = String(load.m[id]);
-    if (!source.includes("oldFormErrors") || !source.includes("interceptResponse")) continue;
-    let exported;
-    try { exported = load(id); } catch { continue; }
-    for (const value of Object.values(exported ?? {})) {
-      if (value !== null && typeof value === "object" && Object.values(METHODS).every((name) => typeof value[name] === "function")) { http = value; break; }
+  if (load === null || typeof load.m !== "object" || load.m === null) return { ready: false, loggedIn: false };
+  /** The first module, among those whose code mentions every marker, with an export matching the test. */
+  const findExport = (markers, test) => {
+    for (const id of Object.keys(load.m)) {
+      const source = String(load.m[id]);
+      if (!markers.every((marker) => source.includes(marker))) continue;
+      let exported;
+      try { exported = load(id); } catch { continue; }
+      if (test(exported)) return exported;
+      for (const value of Object.values(exported ?? {})) if (test(value)) return value;
     }
-    if (http !== null) break;
-  }
-  if (http === null) return { ready: false, loggedIn: loggedIn() };
+    return null;
+  };
+  const METHODS = { GET: "get", POST: "post", PATCH: "patch", PUT: "put", DELETE: "del" };
+  const http = findExport(["oldFormErrors", "interceptResponse"], (value) => value !== null && typeof value === "object" && Object.values(METHODS).every((name) => typeof value[name] === "function"));
+  // The portal deletes window.localStorage once it has read the token, so ask its own token store.
+  const auth = findExport(["encryptAndStoreTokens"], (value) => value !== null && typeof value === "object" && typeof value.getToken === "function");
+  if (http === null || auth === null) return { ready: false, loggedIn: false };
+  const loggedIn = () => { try { return Boolean(auth.getToken()); } catch { return false; } };
   const HOLD_MS = 15 * 60 * 1000;
   const open = new Map();
   let next = 0;
@@ -91,7 +95,7 @@ const install = `(() => {
       return JSON.stringify({ ok: false, error: "The developer portal could not run the request: " + (error instanceof Error ? error.message : String(error)) });
     }
   };
-  Object.defineProperty(globalThis, KEY, { value: Object.freeze({ call }), configurable: true });
+  Object.defineProperty(globalThis, KEY, { value: Object.freeze({ call, loggedIn }), configurable: true });
   return { ready: true, loggedIn: loggedIn() };
 })()`;
 
