@@ -21,6 +21,7 @@ const channel = z.object({
   last_message_id: id.nullable().optional(),
   recipients: z.array(user).optional(),
   thread_metadata: z.object({ archived: z.boolean(), locked: z.boolean().optional() }).optional(),
+  default_auto_archive_duration: z.number().int().nullable().optional(),
 });
 const guild = z.object({
   id,

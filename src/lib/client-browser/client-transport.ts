@@ -1,17 +1,10 @@
 import type { Result } from "better-result";
-import { z } from "zod";
-import type { RestOutcome, RestTransport } from "@/lib/discord/rest";
+import { DiscordRest, type RestTransport } from "@/lib/discord/rest";
 import type { ClientBrowserError } from "./launcher";
 
 /** The account's running Discord client, as ClientSession.call reaches it. */
 export type ClientCaller = { readonly call: (tool: string, args?: unknown) => Promise<Result<unknown, ClientBrowserError>> };
 
-const outcome: z.ZodType<RestOutcome> = z.union([
-  z.object({ kind: z.literal("response"), status: z.number().int(), body: z.unknown() }),
-  z.object({ kind: z.literal("unreadable"), status: z.number().int() }),
-  z.object({ kind: z.literal("unreachable") }),
-  z.object({ kind: z.literal("verification"), verification: z.enum(["captcha", "mfa"]) }),
-]);
 
 /**
  * Sends each Discord API request through the Discord web client's own HTTP
@@ -28,10 +21,11 @@ const create =
       query: options.query?.size ? options.query.toString() : null,
       body: options.body ?? null,
       headers: options.headers ?? null,
+      context: options.context ?? null,
       files: (options.files ?? []).map((file) => ({ filename: file.filename, base64: Buffer.from(file.bytes).toString("base64") })),
     });
     if (answer.isErr()) return { kind: "client", message: answer.error.message };
-    const parsed = outcome.safeParse(answer.value);
+    const parsed = DiscordRest.outcomeSchema.safeParse(answer.value);
     return parsed.success
       ? parsed.data
       : {

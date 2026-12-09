@@ -33,6 +33,7 @@ test("each request goes to the client's request tool with its query, body, heade
         query: "a=1&a=2",
         body: { content: "hi" },
         headers: { "x-test": "yes" },
+        context: null,
         files: [{ filename: "a.txt", base64: "aGVsbG8=" }],
       },
     },
@@ -49,5 +50,5 @@ test("defaults are explicit, verification passes through, and a client failure c
   const unexpected = await transport("/users/@me", {});
   expect(unexpected.kind === "client" && unexpected.message).toContain("unexpected answer");
   expect(await transport("/users/@me", {})).toEqual({ kind: "client", message: "no browser" });
-  expect(calls[1]?.args).toEqual({ method: "GET", path: "/users/@me", query: null, body: null, headers: null, files: [] });
+  expect(calls[1]?.args).toEqual({ method: "GET", path: "/users/@me", query: null, body: null, headers: null, context: null, files: [] });
 });
