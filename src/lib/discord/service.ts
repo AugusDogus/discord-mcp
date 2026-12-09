@@ -42,7 +42,10 @@ export type SendMessage = {
   attachments?: readonly DiscordAttachment[];
 };
 export type DiscordServiceDeps = {
+  /** Requests through the main Discord web app. */
   readonly rest: DiscordRest;
+  /** Requests through the developer portal's page, for application tools. */
+  readonly portalRest: DiscordRest;
   readonly sessions: SessionProvider;
   readonly credentials: DiscordCredentials;
   readonly rejected: () => Promise<Result<unknown, { readonly message: string }>>;
@@ -58,7 +61,7 @@ const MENTION = /<@[!&]?\d+>|@everyone|@here/;
 const SUPPRESS_NOTIFICATIONS = 4096;
 const byNewest = (a: { id: string }, b: { id: string }) => (BigInt(b.id) > BigInt(a.id) ? 1 : BigInt(b.id) < BigInt(a.id) ? -1 : 0);
 
-const create = ({ rest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
+const create = ({ rest, portalRest, sessions, credentials, rejected, client }: DiscordServiceDeps) => {
   const { record, token } = credentials;
   const fail = (operation: string, message: string) => Result.err(DiscordRest.error(operation, null, message));
   /** Reads from the Discord client's own memory; no request is sent. */
@@ -158,7 +161,7 @@ const create = ({ rest, sessions, credentials, rejected, client }: DiscordServic
       if (page.value.users.length < 100) return Result.ok(voters);
     }
   };
-  const applications = DiscordApplications.create(rest, write);
+  const applications = DiscordApplications.create(portalRest, rest, write);
   /** From the client's own stores, with its own permission computation. */
   const guildList = () => memory.guilds("list guilds");
   const listGuilds = async (options: { onlyAdministrable?: boolean } = {}) => {
