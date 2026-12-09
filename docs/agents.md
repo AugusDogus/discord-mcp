@@ -57,7 +57,7 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | --- | --- | --- |
 | `get_status` | read | The connection's account and cached token health |
 | `discord_get_account` | read | Stored account profile and presence preference |
-| `discord_list_guilds` | read | Paginated guild inventory with the account's permission bitfield, owner/administrator/manageGuild flags, `discoverable`, `canChangeWebPresence` (Discoverable and Manage Server) and guild-level Web Presence; `onlyAdministrable: true` keeps guilds the account owns or holds Administrator in |
+| `discord_list_guilds` | read | Guild inventory with member counts, the account's permission bitfield, owner/administrator/manageGuild flags, `discoverable`, `canChangeWebPresence` (Discoverable and Manage Server) and guild-level Web Presence; `onlyAdministrable: true` keeps guilds the account owns or holds Administrator in |
 | `discord_list_guild_channels` | read | Channels in a guild |
 | `discord_list_dms` | read | DMs and group DMs |
 | `discord_get_user` | read | User profile |

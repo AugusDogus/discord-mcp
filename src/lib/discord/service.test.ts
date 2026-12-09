@@ -198,8 +198,8 @@ test("guild components use the channel's guild ID from the client when the messa
 });
 
 test("guilds come from the client's stores, and an unexpected shape is an explicit error", async () => {
-  const h = serviceHarness([], false, { listGuilds: [{ id: "1", name: "Client", owner_id: "999", features: ["DISCOVERABLE"], permissions: "32" }] });
-  expect((await h.service.listGuilds()).unwrap()).toMatchObject([{ id: "1", manageGuild: true, administrator: false, canChangeWebPresence: true }]);
+  const h = serviceHarness([], false, { listGuilds: [{ id: "1", name: "Client", owner_id: "999", features: ["DISCOVERABLE"], permissions: "32", approximate_member_count: 1 }] });
+  expect((await h.service.listGuilds()).unwrap()).toMatchObject([{ id: "1", memberCount: 1, manageGuild: true, administrator: false, canChangeWebPresence: true }]);
   expect(h.calls).toEqual([]);
   const broken = serviceHarness([], false, { listGuilds: [{ id: 1 }] });
   const result = await broken.service.listGuilds();
