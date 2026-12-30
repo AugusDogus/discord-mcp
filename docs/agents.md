@@ -62,6 +62,7 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_list_dms` | read | DMs and group DMs |
 | `discord_get_user` | read | User profile |
 | `discord_fetch_messages` | read | Up to 100 messages, with before/after cursors |
+| `discord_list_forum_posts` | read | A forum's posts, active and archived, 25 per page, with titles, authors, tags and state, plus the forum's available tags |
 | `discord_fetch_message` | read | One message |
 | `discord_search_messages` | read | Discord server-side search of a whole server (`guildId`) or one channel or DM (`channelId`), with author, content and other filters |
 | `discord_get_poll_results` | read | Vote counts per answer of a poll, optionally with each answer's voters |
@@ -74,7 +75,8 @@ Call `get_status` first. It reports the connection's own Discord account. It ret
 | `discord_audit_web_presence` | read | Which guilds are Discoverable, which the account can administer, and whether each web feature is on |
 | `discord_open_dm` | write | Open or retrieve a DM |
 | `discord_send_message` | write | Send or reply with text, up to 10 attachments, or both; optionally silently |
-| `discord_create_attachment_upload` | write | One-time upload URL for a file to attach to `discord_send_message` |
+| `discord_create_attachment_upload` | write | One-time upload URL for a file to attach to `discord_send_message` or `discord_create_forum_post` |
+| `discord_create_forum_post` | write | Post in a forum: title, opening message with text, attachments or both, and tags |
 | `discord_create_poll` | write | Post a native poll: question (up to 300 characters), 1 to 10 answers (up to 55 characters, optional emoji), 1 to 768 hours, single or multiple choice, optional message text |
 | `discord_end_poll` | write | End your own poll early; requires `confirm: true` |
 | `discord_edit_own_message` | write | Edit a message sent by your account |
@@ -105,11 +107,13 @@ To attach a file from the agent's machine:
 
 1. Call `discord_create_attachment_upload` with the `filename` Discord should show (its extension picks the preview, for example `clip.mp4`). It returns `uploadId`, `uploadUrl`, the `x-upload-token` header and a ready `curl` command.
 2. PUT the raw bytes to `uploadUrl` with that header, for example `curl --fail-with-body -T clip.mp4 -H 'x-upload-token: <token>' '<uploadUrl>'`. The machine running the PUT must reach the server's tailnet address; an MCP gateway such as Executor only relays the tool calls.
-3. Call `discord_send_message` with `attachments: [{ "uploadId": "<uploadId>" }]`, and `content` only if you want text.
+3. Call `discord_send_message` (or `discord_create_forum_post`) with `attachments: [{ "uploadId": "<uploadId>" }]`, and `content` only if you want text.
 
 Uploads hold up to 50 MiB each, expire 15 minutes after creation and are removed once a message carrying them is sent. Only the Discord account of the connection that created an upload can send it, and each account holds at most 10 at a time. A failed send keeps its uploads until they expire, so a retry can reuse them.
 
 Bytes the agent already holds, such as a file another tool returned inside an Executor program, can go inline as `{ filename, data }` in standard or URL-safe base64 (a `data:` URL also works), up to 10 MiB per message in total. Discord's own limit is 10 MiB per file without Nitro, 50 MiB with Nitro Basic and 500 MiB with Nitro, and 50 or 100 MiB in servers boosted to level 2 or 3. When Discord refuses a file as too large, the error lists these limits and nothing is sent. The server does not fetch files from URLs.
+
+Forums (channel type 15, and media channels, type 16) have no messages of their own: `discord_fetch_messages` on one returns an error that points to its posts. `discord_list_forum_posts` lists posts with the client's thread search, newest activity first (or by creation), filtered to active or archived posts or by tag, and pages with `offset` and the returned `nextOffset`. Each post's `threadId` is a channel ID for `discord_fetch_messages`. The result also lists the forum's `availableTags` and whether it `requiresTag`. `discord_create_forum_post` takes a `title`, the opening message's `content` and `attachments` (either is enough) and up to 5 `tagIds`. The client uploads the files to Discord's storage first, then creates the post. A forum that requires a tag refuses a post without one, and an unknown tag is refused; both errors list the forum's tags, and nothing is uploaded or posted. It returns the post's `threadId` and `url`.
 
 ## Developer portal, roles, captchas and two-factor
 
