@@ -124,7 +124,9 @@ const searchResponse = z.union([
 ]);
 
 const postOf = (forum: Forum, thread: Channel, first: z.infer<typeof Api.message> | undefined) => {
-  const createdAt = thread.thread_metadata?.create_timestamp ?? snowflakeTime(thread.id);
+  const stamp = thread.thread_metadata?.create_timestamp;
+  // Discord writes "+00:00" with microseconds; report every time as ISO in UTC.
+  const createdAt = stamp ? new Date(stamp).toISOString() : snowflakeTime(thread.id);
   return {
     threadId: thread.id,
     title: thread.name ?? "",

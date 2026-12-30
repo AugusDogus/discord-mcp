@@ -27,7 +27,7 @@ const thread = {
   message_count: 4,
   flags: 2,
   applied_tags: ["901", "999"],
-  thread_metadata: { archived: true, locked: false, create_timestamp: "2026-12-01T10:00:00.000Z" },
+  thread_metadata: { archived: true, locked: false, create_timestamp: "2026-12-01T10:00:00.123000+00:00" },
 };
 
 test("snowflakes carry their creation time", () => {
@@ -61,7 +61,7 @@ test("listing posts uses the client's thread search for active and archived post
         title: "My drawing",
         url: `https://discord.com/channels/100/${thread.id}`,
         author: { id: "123", username: "artist", globalName: "Artist" },
-        createdAt: "2026-12-01T10:00:00.000Z",
+        createdAt: "2026-12-01T10:00:00.123Z",
         lastActivityAt: "2016-04-30T11:18:25.796Z",
         messageCount: 4,
         appliedTags: [
