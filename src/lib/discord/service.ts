@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { DiscordCredentials } from "./account-store";
 import { DiscordApiSchema as Api } from "./api-schema";
 import { DiscordApplications, type ApplicationUpdate, type Authorization, type BotUpdate } from "./applications";
-import type { DiscordAttachment } from "./attachment";
+import { DiscordAttachment } from "./attachment";
+import { DiscordForum, type ForumPostQuery } from "./forum";
 import { DiscordGuildLayout, type GuildFolderInput } from "./guild-layout";
 import { DiscordGuildWebPresence, type WebPresenceChange } from "./guild-web-presence";
 import { DiscordGuilds } from "./guilds";
@@ -34,6 +35,12 @@ export type MessageSearch = {
   sortOrder?: "asc" | "desc";
 };
 export type CreatePoll = PollInput & { readonly content?: string };
+export type CreateForumPost = {
+  readonly title: string;
+  readonly content?: string;
+  readonly tagIds?: readonly string[];
+  readonly attachments?: readonly DiscordAttachment[];
+};
 export type SendMessage = {
   content?: string;
   replyToMessageId?: string;
@@ -104,6 +111,10 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
       await read(operation, "channel", { channelId }, Api.channel.nullable()),
       "The Discord client does not know this channel. Check its ID and that the account can see it. Nothing was sent.",
     );
+  const forumOf = async (operation: string, channelId: string) => {
+    const channel = await channelOf(operation, channelId);
+    return channel.isErr() ? channel : DiscordForum.fromChannel(operation, channel.value);
+  };
   /** One message, fetched the way the client fetches one: the page of one around it. */
   const messageById = async <T extends { id: string }>(operation: string, channelId: string, messageId: string, schema: z.ZodType<T>) => {
     const page = await rest.request(operation, `/channels/${channelId}/messages`, z.array(schema), {
@@ -221,20 +232,32 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
         cursor = after !== undefined ? sorted[0]?.id : sorted.at(-1)?.id;
       }
       const newestFirst = [...collected.values()].sort(byNewest);
+      if (newestFirst.length === 0 && before === undefined && after === undefined) {
+        // A forum has no messages of its own; they live in its posts.
+        const channel = await read("fetch messages", "channel", { channelId }, Api.channel.nullable());
+        if (channel.isOk() && (channel.value?.type === 15 || channel.value?.type === 16))
+          return fail(
+            "fetch messages",
+            `Channel ${channelId} is a forum, so its messages are in its posts. List them with discord_list_forum_posts, then fetch a post's messages with its threadId as channelId.`,
+          );
+      }
       return Result.ok(after !== undefined ? newestFirst.slice(-limit) : newestFirst.slice(0, limit));
     },
     fetchMessage: (channelId: string, messageId: string) => messageById("fetch message", channelId, messageId, Api.serializedMessage),
     searchMessages: async (scope: SearchScope, input: MessageSearch) => {
       let path: string;
+      /** Search results omit guild_id, so messages take the guild searched. */
+      let guildId: string | undefined;
       const query = new URLSearchParams();
-      if (scope.kind === "guild") path = `/guilds/${scope.guildId}/messages/search`;
-      else {
+      if (scope.kind === "guild") {
+        guildId = scope.guildId;
+        path = `/guilds/${scope.guildId}/messages/search`;
+      } else {
         const channel = await channelOf("search messages", scope.channelId);
         if (channel.isErr()) return channel;
         query.set("channel_id", scope.channelId);
-        path = channel.value.guild_id
-          ? `/guilds/${channel.value.guild_id}/messages/search`
-          : `/channels/${scope.channelId}/messages/search`;
+        guildId = channel.value.guild_id;
+        path = guildId ? `/guilds/${guildId}/messages/search` : `/channels/${scope.channelId}/messages/search`;
       }
       for (const [name, value] of Object.entries({
         include_nsfw: String(input.includeNsfw ?? false),
@@ -261,7 +284,7 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
       const matches = result.value.messages.flat();
       return Result.ok({
         total: result.value.total_results,
-        messages: [...new Map(matches.map((item) => [item.id, Api.serializeMessage(item)])).values()],
+        messages: [...new Map(matches.map((item) => [item.id, Api.serializeMessage({ ...item, guild_id: item.guild_id ?? guildId })])).values()],
       });
     },
     sendMessage: (channelId: string, input: SendMessage) => {
@@ -397,6 +420,48 @@ const create = ({ rest, portalRest, sessions, credentials, rejected, client }: D
       return write(() =>
         rest.request("update thread", `/channels/${threadId}`, Api.channel, { method: "PATCH", body: options }),
       );
+    },
+    listForumPosts: async (channelId: string, query: ForumPostQuery) => {
+      const forum = await forumOf("list forum posts", channelId);
+      if (forum.isErr()) return forum;
+      const unknown = query.tagIds.filter((id) => !forum.value.availableTags.some((tag) => tag.id === id));
+      if (unknown.length > 0)
+        return fail("list forum posts", `Tag ${unknown.join(", ")} is not one of this forum's tags. Each post's appliedTags and the forum's availableTags list the valid IDs.`);
+      const found = await rest.request("list forum posts", `/channels/${channelId}/threads/search`, DiscordForum.searchResponse, {
+        query: DiscordForum.searchQuery(query),
+      });
+      return found.isErr() ? found : DiscordForum.page(forum.value, found.value, query.offset);
+    },
+    createForumPost: async (channelId: string, input: CreateForumPost) => {
+      const forum = await forumOf("create forum post", channelId);
+      if (forum.isErr()) return forum;
+      const files = input.attachments ?? [];
+      const content = input.content?.trim() ? (input.content ?? "") : "";
+      if (content === "" && files.length === 0)
+        return fail("create forum post", "A post's opening message needs text or at least one attachment. Nothing was posted.");
+      const tagIds = DiscordForum.checkTags(forum.value, input.tagIds ?? []);
+      if (tagIds.isErr()) return tagIds;
+      return write(async () => {
+        // The client uploads attachments to Discord's storage first, then names them in the post.
+        const uploaded = files.length === 0
+          ? Result.ok([])
+          : await read(
+              "upload forum post attachments",
+              "uploadFiles",
+              { channelId, files: files.map((file) => ({ filename: file.filename, base64: Buffer.from(file.bytes).toString("base64") })) },
+              DiscordForum.uploadedFiles,
+            );
+        if (uploaded.isErr())
+          return fail("create forum post", `${uploaded.error.message} Nothing was posted. ${DiscordAttachment.DISCORD_LIMITS}`);
+        return rest.request("create forum post", `/channels/${channelId}/threads`, DiscordForum.created(forum.value), {
+          method: "POST",
+          body: DiscordForum.createBody(
+            forum.value,
+            { title: input.title, content, tagIds: tagIds.value, allowedMentions: mentionsFor(content, false, false) },
+            uploaded.value,
+          ),
+        });
+      });
     },
     invokeSlashCommand: interactions.slash,
     clickButton: interactions.click,

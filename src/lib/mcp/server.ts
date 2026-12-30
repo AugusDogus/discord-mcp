@@ -3,6 +3,7 @@ import { registerMessagesTools } from "./messages-tools";
 import { registerInteractionsTools } from "./interactions-tools";
 import { registerGuildsTools } from "./guilds-tools";
 import { registerPollsTools } from "./polls-tools";
+import { registerForumTools } from "./forum-tools";
 import { registerApplicationsTools } from "./applications-tools";
 import { registerWebPresenceTools } from "./web-presence-tools";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -21,6 +22,7 @@ const registrars: readonly DiscordToolRegistrar[] = [
   registerAccountTools,
   registerMessagesTools,
   registerPollsTools,
+  registerForumTools,
   registerInteractionsTools,
   registerGuildsTools,
   registerApplicationsTools,

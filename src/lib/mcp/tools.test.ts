@@ -20,6 +20,8 @@ const requests: Readonly<Record<string, Record<string, unknown>>> = {
   discord_search_messages: { channelId: "123" },
   discord_send_message: { channelId: "123", content: "test" },
   discord_create_attachment_upload: { filename: "clip.mp4" },
+  discord_list_forum_posts: { channelId: "123" },
+  discord_create_forum_post: { channelId: "123", title: "test", content: "test" },
   discord_create_poll: { channelId: "123", question: "test", answers: [{ text: "test" }] },
   discord_get_poll_results: { channelId: "123", messageId: "456" },
   discord_end_poll: { channelId: "123", messageId: "456", confirm: false },
@@ -62,6 +64,7 @@ const reads = new Set([
   "discord_fetch_messages",
   "discord_fetch_message",
   "discord_search_messages",
+  "discord_list_forum_posts",
   "discord_get_poll_results",
   "discord_get_guild_layout",
   "discord_list_guild_roles",
@@ -352,4 +355,40 @@ test("discord_list_guilds filters to administrable guilds over HTTP", async () =
     await json(await rpc(["discord:read"], "tools/call", { name: "discord_list_guilds", arguments: { onlyAdministrable: true } }, { service: async () => Result.ok(h.service) })),
   ).result;
   expect(JSON.parse(listed.content[0]?.text ?? "")).toMatchObject([{ id: "1", administrator: true, discoverable: false, canChangeWebPresence: false }]);
+});
+test("an uploaded image becomes a forum post with no text over HTTP; the upload is used once, and the schemas expose tags and attachments", async () => {
+  const response = await json(await rpc(["discord:read", "discord:write"], "tools/list"));
+  const tools = z
+    .object({ result: z.object({ tools: z.array(z.object({ name: z.string(), inputSchema: z.record(z.string(), z.unknown()) })) }) })
+    .parse(response).result.tools;
+  const create = z
+    .object({
+      required: z.array(z.string()),
+      properties: z.object({
+        tagIds: z.object({ maxItems: z.literal(5) }),
+        attachments: z.object({ items: z.object({ anyOf: z.array(z.object({ required: z.array(z.string()) })) }) }),
+      }),
+    })
+    .parse(tools.find((tool) => tool.name === "discord_create_forum_post")?.inputSchema);
+  expect(create.required).toEqual(["channelId", "title"]);
+  expect(create.properties.attachments.items.anyOf.map((option) => option.required)).toEqual([["uploadId"], ["filename", "data"]]);
+  expect(Object.keys(z.object({ properties: z.record(z.string(), z.unknown()) }).parse(tools.find((tool) => tool.name === "discord_list_forum_posts")?.inputSchema).properties)).toEqual(
+    ["channelId", "archived", "tagIds", "sortBy", "sortOrder", "limit", "offset"],
+  );
+
+  const uploads = uploadsHarness();
+  const h = serviceHarness([{ id: "600", type: 11, guild_id: "100", name: "Pic" }], false, {
+    channel: { id: "500", type: 15, guild_id: "100", available_tags: [] },
+    uploadFiles: [{ filename: "pic.png", uploadedFilename: "abc/pic.png" }],
+  });
+  const extras: Partial<DiscordMcpContext> = { service: async () => Result.ok(h.service), uploads };
+  const ticket = uploads.store.begin({ userId: "123", accountId: "test-account" }, "pic.png").unwrap();
+  await uploads.store.receive(ticket.uploadId, ticket.token, async () => Result.ok(new Uint8Array([1, 2, 3])));
+  const post = await call("discord_create_forum_post", { channelId: "500", title: "Pic", attachments: [{ uploadId: ticket.uploadId }] }, extras);
+  expect(post.isError).toBeUndefined();
+  expect(JSON.parse(post.content[0]?.text ?? "")).toMatchObject({ threadId: "600", url: "https://discord.com/channels/100/600" });
+  expect(h.clientCalls.find((entry) => entry.tool === "uploadFiles")?.args).toMatchObject({ files: [{ filename: "pic.png", base64: Buffer.from([1, 2, 3]).toString("base64") }] });
+  const reused = await call("discord_create_forum_post", { channelId: "500", title: "Pic", attachments: [{ uploadId: ticket.uploadId }] }, extras);
+  expect(reused.content[0]?.text).toContain("was not found");
+  expect(h.calls).toHaveLength(1);
 });

@@ -167,6 +167,11 @@ const channelShape = (channel: Channel) => ({
     ...(channel.isPrivate() ? { recipients: channel.recipients.map(id => userShape(UserStore.getUser(id))).filter(user => user !== null) } : {}),
     ...(channel.threadMetadata ? { thread_metadata: { archived: channel.threadMetadata.archived, locked: channel.threadMetadata.locked } } : {}),
     default_auto_archive_duration: channel.defaultAutoArchiveDuration ?? null,
+    flags: channel.flags,
+    ...(channel.availableTags ? {
+        available_tags: channel.availableTags.map(tag => ({ id: tag.id, name: tag.name, moderated: tag.moderated, emoji_id: tag.emojiId, emoji_name: tag.emojiName })),
+    } : {}),
+    ...(channel.appliedTags ? { applied_tags: [...channel.appliedTags] } : {}),
 });
 const roleShape = (role: Role) => ({
     id: role.id,
@@ -225,6 +230,27 @@ const send = (args: unknown) => {
     return settled(sendMessage(args.channelId, { content: args.content }, false, options));
 };
 
+/**
+ * Uploads files to Discord's storage for a channel with the client's own
+ * uploader, as its composer does before a post names them. Answers each
+ * file's name and the uploaded name to reference.
+ */
+const uploadFiles = async (args: unknown) => {
+    const channelId = stringArg(args, "channelId");
+    const files = isRecord(args) ? args.files : undefined;
+    if (!Array.isArray(files) || files.length === 0 || !files.every(file => isRecord(file) && typeof file.filename === "string" && typeof file.base64 === "string"))
+        throw new Error("The files argument is invalid.");
+    const uploads = files.map(file =>
+        new CloudUpload({ platform: CloudUploadPlatform.WEB, file: new File([blob(String(file.base64))], String(file.filename)) }, channelId)
+    );
+    await Promise.all(uploads.map(upload => new Promise<void>((resolve, reject) => {
+        upload.on("complete", () => resolve());
+        upload.on("error", () => reject(new Error(`Discord did not accept the upload of ${upload.filename}; it may be too large for this account.`)));
+        void upload.upload();
+    })));
+    return uploads.map(upload => ({ filename: upload.filename, uploadedFilename: upload.uploadedFilename }));
+};
+
 /** A protobuf wrapper's value (StringValue, UInt64Value, BoolValue), or null when unset. */
 const wrapped = (value: unknown) => (isRecord(value) && value.value !== undefined && value.value !== null ? value.value : null);
 /**
@@ -271,6 +297,7 @@ const tools: Record<string, (args: unknown) => unknown> = {
         })),
     request,
     send,
+    uploadFiles,
     settings,
     /** The DMs and group DMs the client knows, most recent first. */
     privateChannels: () => ChannelStore.getSortedPrivateChannels().map(channelShape),

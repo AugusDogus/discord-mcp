@@ -16,6 +16,34 @@ const uploadId = z
   .regex(/^up_[A-Za-z0-9_-]{22}$/)
   .describe("ID from discord_create_attachment_upload, after its file was PUT to the upload URL");
 
+/** A file to attach: uploaded beforehand, or inline base64. */
+const attachment = z.union([
+  z.strictObject({ uploadId }),
+  z.strictObject({
+    filename: DiscordAttachment.filename.describe("Name shown in Discord; its extension selects the preview, e.g. clip.mp4"),
+    data: z
+      .string()
+      .min(1)
+      .max(DiscordAttachment.MAX_INLINE_TEXT)
+      .describe(
+        `The file's bytes as standard or URL-safe base64. Inline files may total ${DiscordAttachment.mib(DiscordAttachment.MAX_INLINE_BYTES)} per message`,
+      ),
+  }),
+]);
+type AttachmentInput = z.infer<typeof attachment>;
+
+/** The files for attachment inputs, from this connection's uploads or inline data. */
+const files = (ctx: DiscordMcpContext, inputs: readonly AttachmentInput[]) => {
+  const owner = ToolRunner.accountOf(ctx);
+  return DiscordAttachment.resolve(inputs, (id) => store(ctx).file(owner, id));
+};
+/** Removes uploads once Discord accepted the message or post that carried them. */
+const release = (ctx: DiscordMcpContext, inputs: readonly AttachmentInput[]) =>
+  store(ctx).release(
+    ToolRunner.accountOf(ctx),
+    inputs.flatMap((item) => ("uploadId" in item ? [item.uploadId] : [])),
+  );
+
 /** A PNG, JPEG, GIF or WebP image: uploaded beforehand, or inline base64. `null` removes the image. */
 const image = z
   .union([
@@ -54,4 +82,4 @@ const imageData = (
 const uploadIds = (inputs: readonly (ImageInput | undefined)[]) =>
   inputs.flatMap((input) => (input !== undefined && input !== null && "uploadId" in input ? [input.uploadId] : []));
 
-export const ToolUploads = { store, origin, uploadId, image, imageData, uploadIds } as const;
+export const ToolUploads = { store, origin, uploadId, attachment, files, release, image, imageData, uploadIds } as const;

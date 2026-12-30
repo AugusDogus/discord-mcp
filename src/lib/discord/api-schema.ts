@@ -20,8 +20,27 @@ const channel = z.object({
   owner_id: id.optional(),
   last_message_id: id.nullable().optional(),
   recipients: z.array(user).optional(),
-  thread_metadata: z.object({ archived: z.boolean(), locked: z.boolean().optional() }).optional(),
+  thread_metadata: z
+    .object({ archived: z.boolean(), locked: z.boolean().optional(), create_timestamp: z.string().nullable().optional() })
+    .optional(),
   default_auto_archive_duration: z.number().int().nullable().optional(),
+  /** Channel flags: PINNED (2) on forum posts, REQUIRE_TAG (16) on forums. */
+  flags: z.number().int().optional(),
+  /** A forum's tags. */
+  available_tags: z
+    .array(
+      z.object({
+        id,
+        name: z.string(),
+        moderated: z.boolean().optional(),
+        emoji_id: id.nullable().optional(),
+        emoji_name: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
+  /** A forum post's tag IDs. */
+  applied_tags: z.array(id).optional(),
+  message_count: z.number().int().optional(),
 });
 const guild = z.object({
   id,
